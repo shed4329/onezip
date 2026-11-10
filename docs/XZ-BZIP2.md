@@ -5,13 +5,13 @@ GUI 與 Java CLI 均可建立、解壓、列出及完整測試 XZ、BZIP2 與其
 支援副檔名：`.xz`、`.bz2`／`.bzip2`、`.tar.xz`／`.txz`、`.tar.bz2`／`.tar.bzip2`／`.tbz2`／`.tbz`。副檔名不區分大小寫。單獨 XZ／BZ2 只接受一個一般檔案，沒有原始檔名欄位，解出名稱從 archive 去掉最後副檔名推斷；建議命名為 `<原始名稱>.xz` 或 `<原始名稱>.bz2`。資料夾、多個來源與需保留完整檔名時選相應 TAR 格式。TAR 內的 Unicode、長檔名、空檔案／資料夾沿用既有 USTAR／PAX 支援。
 
 ```powershell
-java -jar target/onezip-1.01-all.jar --cli c report.txt.xz report.txt --level 5
-java -jar target/onezip-1.01-all.jar --cli c report.txt.bz2 report.txt --format bzip2 --level 5
-java -jar target/onezip-1.01-all.jar --cli c backup.tar.xz folder --threads 1
-java -jar target/onezip-1.01-all.jar --cli c backup.tbz2 folder1 folder2 --level 9
-java -jar target/onezip-1.01-all.jar --cli x backup.tar.bz2 -o restored --threads 1
-java -jar target/onezip-1.01-all.jar --cli l backup.txz
-java -jar target/onezip-1.01-all.jar --cli t report.txt.bzip2
+java -jar target/onezip-1.02-all.jar --cli c report.txt.xz report.txt --level 5
+java -jar target/onezip-1.02-all.jar --cli c report.txt.bz2 report.txt --format bzip2 --level 5
+java -jar target/onezip-1.02-all.jar --cli c backup.tar.xz folder --threads 1
+java -jar target/onezip-1.02-all.jar --cli c backup.tbz2 folder1 folder2 --level 9
+java -jar target/onezip-1.02-all.jar --cli x backup.tar.bz2 -o restored --threads 1
+java -jar target/onezip-1.02-all.jar --cli l backup.txz
+java -jar target/onezip-1.02-all.jar --cli t report.txt.bzip2
 ```
 
 CLI 的 `--format` 接受 `xz`、`tar.xz`／`txz`、`bz2`／`bzip2`、`tar.bz2`／`tar.bzip2`／`tbz2`／`tbz`，須符合輸出副檔名。這些格式沒有密碼寫入；傳入非空密碼會明確失敗。GUI 選單同樣提供 XZ、TAR.XZ、BZIP2、TAR.BZ2，檔案選擇與拖放也認得新副檔名。

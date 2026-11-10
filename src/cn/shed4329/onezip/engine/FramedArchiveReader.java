@@ -17,6 +17,18 @@ final class FramedArchiveReader implements ArchiveReader {
     FramedArchiveReader(
             Path source, boolean tarball, ArchiveEngine.Format format, BooleanSupplier cancel)
             throws IOException {
+        this(source, tarball, format, cancel, Long.MAX_VALUE);
+    }
+
+    /** Bounds temporary decoding for interactive single-entry exports. */
+    FramedArchiveReader(
+            Path source,
+            boolean tarball,
+            ArchiveEngine.Format format,
+            BooleanSupplier cancel,
+            long maxSpoolBytes)
+            throws IOException {
+        if (maxSpoolBytes < 0) throw new IllegalArgumentException("Negative decoded spool limit");
         this.cancel = cancel;
         owner = true;
         spool = Files.createTempFile("onezip-frame-", ".tmp");
@@ -30,6 +42,10 @@ final class FramedArchiveReader implements ArchiveReader {
                 int n;
                 while ((n = in.read(b)) != -1) {
                     ReadSupport.check(cancel);
+                    if (n > maxSpoolBytes - size)
+                        throw new IOException(
+                                "Decoded container exceeds the interactive opening limit; extract"
+                                        + " it instead");
                     out.write(b, 0, n);
                     size = ReadSupport.add(size, n);
                 }
@@ -43,6 +59,9 @@ final class FramedArchiveReader implements ArchiveReader {
                     name = name.replaceFirst("(?i)\\.(gzip|gz|lz4|xz|bz2|bzip2)$", "");
                     if (name.isEmpty()) name = "data";
                 }
+                if (ArchiveEngine.tarFormat(format)
+                        && !name.toLowerCase(Locale.ROOT).endsWith(".tar"))
+                    name = ExtractionLayout.folderName(source) + ".tar";
                 // RFC1952 FNAME is a basename. Discard directory prefixes from foreign producers.
                 name = name.replace('\\', '/');
                 name = name.substring(name.lastIndexOf('/') + 1);

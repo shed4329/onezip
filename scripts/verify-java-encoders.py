@@ -7,11 +7,14 @@ forbidden=['java.util.zip.', 'DeflaterOutputStream','InflaterInputStream','net.s
            'net.lingala.zip4j', 'org.apache.commons.compress', 'org.tukaani.xz',
            'System.loadLibrary','System.load(','ProcessBuilder','Runtime.getRuntime().exec']
 sources=list((root/'src').rglob('*.java'))
-# The sole process exception is UI-only Explorer selection, never an archive codec.
+# The sole process exception is UI-only Explorer navigation, never an archive codec.
 file_manager=root/'src/cn/shed4329/onezip/themes/fxJava/fluent/component/FileManager.java'
 issues=[]
 manager_text=file_manager.read_text(encoding='utf-8')
-if manager_text.count('new ProcessBuilder(')!=1 or 'newProcessBuilder(explorer.toString(),"/select,",path.toString()).start();' not in re.sub(r'\s+', '', manager_text):
+manager_compact=re.sub(r'\s+', '', manager_text)
+if (manager_text.count('new ProcessBuilder(')!=1
+        or 'newProcessBuilder(explorerArguments(explorer,path,Files.isDirectory(path))).start();' not in manager_compact
+        or 'directory?java.util.List.of(explorer.toString(),target.toString()):java.util.List.of(explorer.toString(),"/select,",target.toString());' not in manager_compact):
     issues.append('Unexpected file-manager process command')
 for source in (root/'src/cn/shed4329/onezip/engine').rglob('*.java'):
     text=source.read_text(encoding='utf-8')

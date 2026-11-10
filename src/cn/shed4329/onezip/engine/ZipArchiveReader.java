@@ -40,6 +40,18 @@ final class ZipArchiveReader implements ArchiveReader {
     private long centralOffset;
     private String comment;
     private final Charset legacyCharset;
+    private final Set<Integer> legacyCreators = new HashSet<>();
+    private boolean legacyUtf8 = true;
+
+    Charset suggestedCharset(boolean mac, boolean unix) {
+        if (legacyCreators.size() != 1) return legacyCharset;
+        int host = legacyCreators.iterator().next();
+        if (mac && host == 7) return Charset.forName("x-MacRoman");
+        if (mac && host == 19)
+            return legacyUtf8 ? StandardCharsets.UTF_8 : Charset.forName("x-MacRoman");
+        if (unix && host == 3 && legacyUtf8) return StandardCharsets.UTF_8;
+        return legacyCharset;
+    }
 
     ZipArchiveReader(Path path, char[] password, BooleanSupplier cancel) throws IOException {
         this(path, password, cancel, Charset.forName("IBM437"));
@@ -152,6 +164,14 @@ final class ZipArchiveReader implements ArchiveReader {
             long next = ReadSupport.add(offset, 46L + nl + xl + cl);
             if (next > cdEnd) throw new IOException("ZIP 目錄欄位越界");
             byte[] rawName = readAt(offset + 46, nl), extra = readAt(offset + 46 + nl, xl);
+            if ((flags & 2048) == 0) {
+                legacyCreators.add(creator >>> 8);
+                try {
+                    StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(rawName));
+                } catch (CharacterCodingException invalid) {
+                    legacyUtf8 = false;
+                }
+            }
             String name =
                     decode(rawName, (flags & 2048) != 0 ? StandardCharsets.UTF_8 : legacyCharset);
             int aesVersion = 0, strength = 0;

@@ -44,12 +44,24 @@ public class SettingsWindow extends Application {
 
     @Override
     public void start(Stage stage) {
+        configure(stage);
+        stage.show();
+    }
+
+    /** Builds the settings scene without showing or activating its window. */
+    void configure(Stage stage) {
         this.stage = stage;
         BorderPane root = new BorderPane();
         root.getStyleClass().add("onezip-settings");
         root.setMinSize(0, 0);
         Label title = new Label(t("settings.title"));
         title.getStyleClass().add("settings-heading");
+        HBox caption = new HBox(title);
+        caption.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        caption.getStyleClass().add("settings-caption");
+        caption.setMinHeight(38);
+        caption.setPrefHeight(38);
+        caption.setMaxHeight(38);
         HBox navigation = new HBox(6);
         navigation.getStyleClass().add("settings-tabs");
         tab(
@@ -79,8 +91,8 @@ public class SettingsWindow extends Application {
         status.setWrapText(true);
         status.getStyleClass().add("settings-hint");
         status.setMinHeight(20);
-        VBox workspace = new VBox(18, title, navigation, content, status);
-        workspace.setPadding(new Insets(42, 24, 16, 24));
+        VBox workspace = new VBox(14, caption, navigation, content, status);
+        workspace.setPadding(new Insets(0, 24, 16, 24));
         workspace.setMinSize(0, 0);
         root.setCenter(workspace);
         Scene scene = new Scene(root, 780, 630);
@@ -101,7 +113,6 @@ public class SettingsWindow extends Application {
                     flushAppearance.run();
                     MainApplication.setSettingTime(0);
                 });
-        stage.show();
     }
 
     private void tab(
@@ -200,10 +211,27 @@ public class SettingsWindow extends Application {
         return page(
                 group(
                         t("settings.extractPreferences"),
+                        preference("showRootContents", ExtractionPreferences.showRootContents()),
+                        preference("openFolder", ExtractionPreferences.openFolder()),
+                        preference("keepProgress", ExtractionPreferences.keepProgress()),
+                        preference("expandTar", ExtractionPreferences.expandTar()),
+                        preference("parallel", ExtractionPreferences.parallel()),
                         smart,
-                        hint(t("extraction.smartHint")),
-                        hint(t("extraction.defaultHint")),
+                        preference("macCharset", ExtractionPreferences.macCharset()),
+                        preference("unixUtf8", ExtractionPreferences.unixUtf8()),
                         hint(t("extract.noOverwrite"))));
+    }
+
+    private ToggleSwitch preference(String key, boolean value) {
+        ToggleSwitch control = new ToggleSwitch(t("extraction.option." + key));
+        control.setId("settings-extract-" + key);
+        control.setSelected(value);
+        Tooltip help = new Tooltip(t("extraction.help." + key));
+        help.setWrapText(true);
+        help.setMaxWidth(440);
+        control.setTooltip(help);
+        toggle(control, enabled -> ExtractionPreferences.setOption(key, enabled));
+        return control;
     }
 
     private Node language() {

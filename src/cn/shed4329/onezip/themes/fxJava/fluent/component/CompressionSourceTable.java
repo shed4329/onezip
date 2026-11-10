@@ -48,12 +48,11 @@ public final class CompressionSourceTable extends TableView<Path> implements Aut
         setPlaceholder(new Label(t("sources.dropHint")));
         TableColumn<Path, Path> name = new TableColumn<>(t("column.name"));
         name.setId("source-name");
-        name.setPrefWidth(400);
         name.setMinWidth(140);
         name.setCellValueFactory(v -> new ReadOnlyObjectWrapper<>(v.getValue()));
         name.setComparator(
                 Comparator.comparing(
-                        p -> p.getFileName().toString(), String.CASE_INSENSITIVE_ORDER));
+                        CompressionSourceTable::displayName, String.CASE_INSENSITIVE_ORDER));
         name.setPrefWidth(260);
         name.setCellFactory(
                 column ->
@@ -66,7 +65,7 @@ public final class CompressionSourceTable extends TableView<Path> implements Aut
                                 setTooltip(null);
                                 if (empty || path == null) return;
                                 Info info = metadata.get(path);
-                                setText(path.getFileName().toString());
+                                setText(displayName(path));
                                 setGraphic(
                                         FileIcons.view(
                                                 path.toString(), info != null && info.directory));
@@ -159,6 +158,11 @@ public final class CompressionSourceTable extends TableView<Path> implements Aut
         setItems(sorted);
         values.addListener(changed);
         loadMetadata();
+    }
+
+    private static String displayName(Path path) {
+        Path name = path.getFileName();
+        return name == null ? path.toString() : name.toString();
     }
 
     public ReadOnlyStringProperty totalSizeProperty() {

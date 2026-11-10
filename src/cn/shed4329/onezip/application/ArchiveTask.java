@@ -24,6 +24,17 @@ public final class ArchiveTask extends Task<Path> {
     private volatile int fileIndex, fileCount;
     private String compressionComment = "";
     private boolean smartExtraction;
+    private boolean expandTar = true;
+
+    public ArchiveTask expandTar(boolean value) {
+        expandTar = value;
+        return this;
+    }
+
+    public boolean extraction() {
+        return format == null && !testing;
+    }
+
     private volatile Path resolvedDestination;
 
     public int fileIndex() {
@@ -225,7 +236,11 @@ public final class ArchiveTask extends Task<Path> {
             updateMessage(t("task.scanningLegacy"));
             updateProgress(-1, 1);
             Path result;
-            if (smartExtraction) {
+            if (smartExtraction
+                    && (expandTar
+                            || !ArchiveEngine.tarFormat(
+                                    ArchiveEngine.outputFormat(
+                                            archive.getFileName().toString())))) {
                 updateMessage(t("extraction.checking"));
                 if (ArchiveEngine.singleStreamFormat(
                         ArchiveEngine.outputFormat(archive.getFileName().toString())))
@@ -264,7 +279,8 @@ public final class ArchiveTask extends Task<Path> {
                                         this::isCancelled,
                                         observer,
                                         threads,
-                                        filenameCharset)
+                                        filenameCharset,
+                                        expandTar)
                                 : engine.compress(
                                         sources,
                                         archive,

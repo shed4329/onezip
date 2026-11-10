@@ -3,6 +3,7 @@ package cn.shed4329.onezip.cli;
 import cn.shed4329.onezip.engine.ArchiveEngine;
 
 import java.io.*;
+import java.nio.charset.Charset;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
@@ -113,12 +114,21 @@ public final class CommandLine {
                                         password,
                                         cancelled::get,
                                         progress,
-                                        options.threads);
+                                        options.threads,
+                                        options.filenameCharset);
                         if (!options.quiet) out.println("Extracted: " + escaped(result.toString()));
                     }
                     case "list" -> {
                         List<ArchiveEngine.ArchiveItem> entries =
-                                engine.list(archive, password, cancelled::get);
+                                engine
+                                        .listDetails(
+                                                archive,
+                                                password,
+                                                cancelled::get,
+                                                options.filenameCharset)
+                                        .stream()
+                                        .map(ArchiveEngine.EntryDetails::item)
+                                        .toList();
                         out.println("Type\tSize\tName");
                         for (ArchiveEngine.ArchiveItem entry : entries) {
                             if (cancelled.get() || Thread.currentThread().isInterrupted())
@@ -132,7 +142,12 @@ public final class CommandLine {
                         }
                     }
                     case "test" -> {
-                        engine.test(archive, password, cancelled::get, progress);
+                        engine.test(
+                                archive,
+                                password,
+                                cancelled::get,
+                                progress,
+                                options.filenameCharset);
                         if (!options.quiet) out.println("OK: " + escaped(archive.toString()));
                     }
                     default -> throw new AssertionError(options.command);
@@ -219,6 +234,7 @@ public final class CommandLine {
                         case "-f", "-fmt", "--format" -> "format";
                         case "-l", "--level" -> "level";
                         case "-t", "--threads" -> "threads";
+                        case "--encoding" -> "encoding";
                         case "-p", "--password" -> "password";
                         case "--password-env" -> "password-env";
                         case "--ask-password" -> "ask-password";
@@ -243,6 +259,13 @@ public final class CommandLine {
                     o.output = value;
                 }
                 case "format" -> o.requestedFormat = value.toLowerCase(Locale.ROOT);
+                case "encoding" -> {
+                    try {
+                        o.filenameCharset = Charset.forName(value);
+                    } catch (IllegalArgumentException ex) {
+                        throw new Usage("未知或無效的檔名編碼: " + value);
+                    }
+                }
                 case "level" -> {
                     try {
                         o.level = Integer.parseInt(value);
@@ -277,6 +300,8 @@ public final class CommandLine {
                 || (o.command.equals("compress") ? o.paths.size() < 2 : o.paths.size() != 1))
             throw new Usage(o.command.equals("compress") ? "壓縮需要輸出壓縮檔與至少一個來源。" : "此命令需要一個壓縮檔。");
         if (o.command.equals("compress")) {
+            if (seen.contains("encoding"))
+                throw new Usage("--encoding 僅適用於列表、解壓與測試；ZIP 寫入固定使用 UTF-8。");
             if (o.output != null) throw new Usage("壓縮的輸出是第一個路徑，不使用 -o。");
             String name = o.paths.getFirst().toLowerCase(Locale.ROOT);
             o.format = ArchiveEngine.outputFormat(name);
@@ -378,6 +403,7 @@ public final class CommandLine {
                   -l, --level 0..9             Compression level (default 5)
                   -t, --threads 0..64          Compress/extract workers; 0=auto, 1=sequential
                   -o, --output <directory>     Extract here (default ./<archive stem>)
+                      --encoding <charset>     Legacy ZIP names for l/x/t (default IBM437)
                   -p, --password <value>       Password supplied as an argument
                       --password-env <name>    Read password from an environment variable
                       --ask-password           Read a hidden password from an interactive terminal
@@ -389,6 +415,7 @@ public final class CommandLine {
                 Also accepts -fmt:7z, -l:5, -o:path and -p:value.
                 Existing archives/files are never overwritten; c and a create new archives.
                 List writes escaped TSV to stdout; progress/errors go to stderr.
+                --encoding affects ZIP names without UTF-8 metadata; other formats keep their encoding.
                 Read/extract: ZIP, 7z, RAR4 LZ/PPMd, RAR5, TAR, GZIP, LZ4, XZ, BZIP2 and TAR variants.
                 Create: ZIP, 7z, TAR, GZIP, LZ4, XZ, BZIP2 and TAR variants.
                 GZIP takes one regular file; use TAR.GZ for directories/multiple files.
@@ -412,6 +439,7 @@ public final class CommandLine {
     private static final class Options {
         String command, requestedFormat, output, passwordValue, passwordEnvironment;
         ArchiveEngine.Format format;
+        Charset filenameCharset = Charset.forName("IBM437");
         int level = 5, threads;
         boolean quiet, help, version, askPassword;
         final List<String> paths = new ArrayList<>();

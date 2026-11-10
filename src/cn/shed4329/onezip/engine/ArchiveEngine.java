@@ -551,6 +551,20 @@ public final class ArchiveEngine {
             int threads,
             java.nio.charset.Charset charset)
             throws IOException {
+        return extract(archive, destination, password, cancelled, progress, threads, charset, true);
+    }
+
+    /** Extracts both TAR/container layers, or just the outer codec into a TAR file. */
+    public Path extract(
+            Path archive,
+            Path destination,
+            char[] password,
+            BooleanSupplier cancelled,
+            Progress progress,
+            int threads,
+            java.nio.charset.Charset charset,
+            boolean expandTar)
+            throws IOException {
         if (threads < 0 || threads > 64) throw new IllegalArgumentException("執行緒數應為0–64");
         Path root = destination.toAbsolutePath().normalize();
         Progress observer = progress == null ? SILENT : progress;
@@ -559,7 +573,9 @@ public final class ArchiveEngine {
             check(cancelled);
             verifyParents(root);
             createDirectories(root, created);
-            extractArchive(archive, root, password, cancelled, observer, created, threads, charset);
+            extractArchive(
+                    archive, root, password, cancelled, observer, created, threads, charset,
+                    expandTar);
             return root;
         } catch (IOException | RuntimeException ex) {
             Collections.reverse(created);
@@ -637,7 +653,9 @@ public final class ArchiveEngine {
             BooleanSupplier cancelled,
             java.nio.charset.Charset charset)
             throws IOException {
-        if (source.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip"))
+        // A filesystem root has no filename; use the common checked validation below.
+        if (source.getFileName() != null
+                && source.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip"))
             return new ZipArchiveReader(source, password, cancelled, charset);
         return openReader(source, password, cancelled);
     }
@@ -645,8 +663,25 @@ public final class ArchiveEngine {
     /** Fully decodes and validates every stream without creating any output files. */
     public void test(Path archive, char[] password, BooleanSupplier cancelled, Progress progress)
             throws IOException {
+        test(archive, password, cancelled, progress, java.nio.charset.Charset.forName("IBM437"));
+    }
+
+    /**
+     * Verifies all payloads with an explicit fallback charset for legacy ZIP filenames. UTF-8 ZIP
+     * metadata and other archive formats retain their defined encodings.
+     *
+     * @param charset fallback charset for ZIP entries without UTF-8 metadata
+     */
+    public void test(
+            Path archive,
+            char[] password,
+            BooleanSupplier cancelled,
+            Progress progress,
+            java.nio.charset.Charset charset)
+            throws IOException {
+        Objects.requireNonNull(charset);
         Progress observer = progress == null ? SILENT : progress;
-        try (ArchiveReader reader = openReader(archive, password, cancelled)) {
+        try (ArchiveReader reader = openReader(archive, password, cancelled, charset)) {
             observer.files(
                     reader.entries().stream()
                             .filter(e -> !e.directory())
@@ -700,9 +735,15 @@ public final class ArchiveEngine {
             Progress observer,
             List<Path> created,
             int threads,
-            java.nio.charset.Charset charset)
+            java.nio.charset.Charset charset,
+            boolean expandTar)
             throws IOException {
-        try (ArchiveReader reader = openReader(source, password, cancel, charset)) {
+        Format outer =
+                source.getFileName() == null ? null : outputFormat(source.getFileName().toString());
+        try (ArchiveReader reader =
+                !expandTar && tarFormat(outer) && outer != Format.TAR
+                        ? new FramedArchiveReader(source, false, outer, cancel)
+                        : openReader(source, password, cancel, charset)) {
             observer.files(
                     reader.entries().stream()
                             .filter(e -> !e.directory())

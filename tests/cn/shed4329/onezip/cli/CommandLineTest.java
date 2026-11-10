@@ -11,6 +11,64 @@ import java.util.zip.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CommandLineTest {
+    @Test void legacyZipEncodingWorksForListTestAndExtraction() throws Exception {
+        Path zip = temp.resolve("legacy.zip");
+        String name = "中文說明.txt", content = "UTF-8 file contents are unchanged\n中文";
+        try (var writer = new ZipOutputStream(Files.newOutputStream(zip),
+                java.nio.charset.Charset.forName("GB18030"))) {
+            writer.putNextEntry(new ZipEntry(name));
+            writer.write(content.getBytes(StandardCharsets.UTF_8));
+            writer.closeEntry();
+        }
+        Result listed = run("l", zip.toString(), "--encoding", "GB18030");
+        assertEquals(0, listed.code, listed.err);
+        assertTrue(listed.out.contains(name), listed.out);
+        assertFalse(run("l", zip.toString()).out.contains(name));
+        Result tested = run("t", zip.toString(), "--encoding=GB18030", "-q");
+        assertEquals(0, tested.code, tested.err);
+        assertEquals(1, run("t", zip.toString(), "--encoding", "UTF-8", "-q").code);
+        Path destination = temp.resolve("decoded-legacy");
+        Result extracted = run("x", zip.toString(), "--encoding", "GB18030",
+                "-o", destination.toString(), "--threads", "2", "-q");
+        assertEquals(0, extracted.code, extracted.err);
+        assertEquals(content, Files.readString(destination.resolve(name)));
+        assertEquals(0, process("l", zip.toString(), "--encoding", "GB18030").code);
+    }
+
+    @Test void utf8ZipNamesOverrideTheFallbackEncoding() throws Exception {
+        Path zip = temp.resolve("utf8.zip");
+        String name = "日本語🚀.txt";
+        try (var writer = new ZipOutputStream(Files.newOutputStream(zip))) {
+            writer.putNextEntry(new ZipEntry(name));
+            writer.write("payload".getBytes(StandardCharsets.UTF_8));
+            writer.closeEntry();
+        }
+        Result listed = run("l", zip.toString(), "--encoding", "US-ASCII");
+        assertEquals(0, listed.code, listed.err);
+        assertTrue(listed.out.contains(name));
+        assertEquals(0, run("t", zip.toString(), "--encoding", "US-ASCII").code);
+        Path destination = temp.resolve("decoded-utf8");
+        assertEquals(0, run("x", zip.toString(), "--encoding", "US-ASCII",
+                "-o", destination.toString()).code);
+        assertEquals("payload", Files.readString(destination.resolve(name)));
+    }
+
+    @Test void invalidOrInapplicableEncodingIsAUsageErrorBeforeWriting() throws Exception {
+        for (String encoding : List.of("", "bad charset", "onezip-unknown-charset")) {
+            Result result = run("x", "missing.zip", "--encoding=" + encoding);
+            assertEquals(2, result.code, result.err);
+        }
+        assertEquals(2, run("l", "missing.zip", "--encoding").code);
+        assertEquals(2, run("l", "missing.zip", "--encoding", "IBM437",
+                "--encoding", "UTF-8").code);
+        Path source = Files.writeString(temp.resolve("source.txt"), "payload");
+        Path archive = temp.resolve("forbidden.zip");
+        Result rejected = run("c", archive.toString(), source.toString(), "--encoding", "UTF-8");
+        assertEquals(2, rejected.code, rejected.err);
+        assertFalse(Files.exists(archive));
+        assertTrue(run("--help").out.contains("--encoding"));
+    }
+
     @Test void xzBzip2AndTarAliasesUseJavaArgsForEveryOperation()throws Exception{
         Path source=Files.writeString(temp.resolve("input.txt"),"XZ BZIP2 自製串流\n".repeat(3000));
         for(String suffix:List.of("xz","bz2","bzip2","tar.xz","txz","tar.bz2","tar.bzip2","tbz","tbz2")){

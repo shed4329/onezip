@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "ONEZIP_JAR=%~dp0target\onezip-1.01-all.jar"
+set "ONEZIP_JAR=%~dp0target\onezip-1.02-all.jar"
 if exist "%ONEZIP_JAR%" goto run
 pushd "%~dp0"
 if errorlevel 1 exit /b 1

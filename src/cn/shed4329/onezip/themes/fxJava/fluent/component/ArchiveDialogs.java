@@ -44,7 +44,9 @@ public final class ArchiveDialogs {
         HBox.setHgrow(directory, Priority.ALWAYS);
         TextField name =
                 new TextField(
-                        sources.size() == 1 ? sources.get(0).getFileName().toString() : "Archive");
+                        sources.size() == 1 && sources.getFirst().getFileName() != null
+                                ? sources.getFirst().getFileName().toString()
+                                : "Archive");
         name.setId("archive-name");
         ChoiceBox<String> format =
                 new ChoiceBox<>(
@@ -273,6 +275,17 @@ public final class ArchiveDialogs {
         password.setId("extract-password");
         password.setPromptText(t("password.optional"));
         Spinner<Integer> threads = threads();
+        threads.getValueFactory()
+                .setValue(cn.shed4329.onezip.setting.ExtractionPreferences.parallel() ? 0 : 1);
+        CheckBox expandTar = new CheckBox(t("extraction.option.expandTar"));
+        expandTar.setId("extract-expand-tar");
+        expandTar.setSelected(cn.shed4329.onezip.setting.ExtractionPreferences.expandTar());
+        boolean compoundTar =
+                ArchiveEngine.tarFormat(ArchiveEngine.outputFormat(lower))
+                        && ArchiveEngine.outputFormat(lower) != ArchiveEngine.Format.TAR;
+        expandTar.setVisible(compoundTar);
+        expandTar.setManaged(compoundTar);
+        expandTar.setTooltip(new Tooltip(t("extraction.help.expandTar")));
         Label validation = new Label();
         validation.setId("extract-validation");
         validation.setWrapText(true);
@@ -287,7 +300,7 @@ public final class ArchiveDialogs {
         fields.add(threads, 1, 2, 2, 1);
         GridPane.setHgrow(destination, Priority.ALWAYS);
         GridPane.setHgrow(password, Priority.ALWAYS);
-        prompt.getDialogPane().setContent(new VBox(14, fields, smart, validation));
+        prompt.getDialogPane().setContent(new VBox(14, fields, smart, expandTar, validation));
         prompt.getDialogPane().setPrefWidth(620);
         ButtonType start = new ButtonType(t("extract.start"), ButtonBar.ButtonData.OK_DONE);
         prompt.getDialogPane().getButtonTypes().setAll(start, ButtonType.CANCEL);
@@ -317,6 +330,7 @@ public final class ArchiveDialogs {
                                                 password.getText().toCharArray(),
                                                 threads.getValue(),
                                                 charset);
+                        task.expandTar(expandTar.isSelected());
                         password.clear();
                         prompt.close();
                         showProgress(
@@ -506,6 +520,8 @@ public final class ArchiveDialogs {
         openFolder.setGraphic(FileIcons.view("folder", true));
         java.util.function.Supplier<Path> outputTarget =
                 () -> task instanceof ArchiveTask a ? a.revealTarget() : null;
+        if (task instanceof ArchiveTask a && a.extraction())
+            openFolder.setSelected(cn.shed4329.onezip.setting.ExtractionPreferences.openFolder());
         Path target = outputTarget.get();
         openFolder.setDisable(target == null);
         openFolder.setOnAction(
@@ -576,6 +592,10 @@ public final class ArchiveDialogs {
                     action.setText(t("action.closeLegacy"));
                     action.setDisable(false);
                     if (openFolder.isSelected()) openDirectory(dialog, outputTarget.get());
+                    if (task instanceof ArchiveTask a
+                            && a.extraction()
+                            && !cn.shed4329.onezip.setting.ExtractionPreferences.keepProgress())
+                        dialog.close();
                 });
         task.setOnFailed(
                 e -> {

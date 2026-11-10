@@ -19,7 +19,7 @@
 
 設定統一存放於 `%LOCALAPPDATA%\OneZip\settings.properties`，使用 UTF-8 key/value 格式，先寫同目錄暫存檔再替換。首次讀取會在新設定不存在時，匯入 `%TEMP%\OneZip\FX_GUISetting.txt` 和 `NormalSetting.txt`，保留舊檔；新設定優先，不會重複覆蓋。格式損壞或讀取失敗時使用預設值，在設定頁顯示提示並拒絕覆寫既有損壞檔案；保存失敗不更新記憶體中的設定。缺失或損壞的光標圖片會退回系統預設光標。
 
-測試可用 `-Donezip.settings.dir=...` 與 `-Donezip.settings.legacy-dir=...` 指定隔離目錄。`scripts/PackagedGuiSmoke.java` 以發行 JAR 作為唯一 classpath 載入主視窗、檔案圖示和原有設定頁，避免僅測試開發目錄而漏掉 JAR 資源路徑問題。執行方式：`java -Donezip.settings.dir=target/packaged-settings -Donezip.settings.legacy-dir=target/empty-legacy -cp target/onezip-1.01-all.jar scripts/PackagedGuiSmoke.java target/packaged-input`。
+測試可用 `-Donezip.settings.dir=...` 與 `-Donezip.settings.legacy-dir=...` 指定隔離目錄。`scripts/PackagedGuiSmoke.java` 以發行 JAR 作為唯一 classpath 載入主視窗、檔案圖示和原有設定頁，避免僅測試開發目錄而漏掉 JAR 資源路徑問題。執行方式：`java -Donezip.settings.dir=target/packaged-settings -Donezip.settings.legacy-dir=target/empty-legacy -cp target/onezip-1.02-all.jar scripts/PackagedGuiSmoke.java target/packaged-input`。
 
 ZIP 瀏覽支援雙擊／Enter 進入資料夾，Backspace 返回上一層，Alt+左／右返回與前進，以及點擊路徑節點。重新讀取或切換壓縮包會返回根目錄並清空歷史。統計是目前資料夾的直接子項數；提示顯示壓縮包原始記錄數。瀏覽不解壓內容，主工具列「全部解壓」仍解出整個壓縮包。
 

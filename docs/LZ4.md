@@ -3,11 +3,11 @@
 CLI 與 GUI 支援 `.lz4` 和 `.tar.lz4` 的建立、列出、完整測試與解壓。使用本專案自行實作的 byte-oriented LZ77 matcher／literal-match decoder 及 incremental XXH32；沒有壓縮庫、JNI、DLL 或原生子程序。格式依據官方 [LZ4 frame](https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md)、[block format](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md) 及 [XXH32](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md) 規格，生產程式碼未委派測試對照引擎。
 
 ```powershell
-java -jar target/onezip-1.01-all.jar --cli c report.txt.lz4 report.txt
-java -jar target/onezip-1.01-all.jar --cli c backup.tar.lz4 folder --format tar.lz4
-java -jar target/onezip-1.01-all.jar --cli x backup.tar.lz4 -o restored --threads 1
-java -jar target/onezip-1.01-all.jar --cli l backup.tar.lz4
-java -jar target/onezip-1.01-all.jar --cli t report.txt.lz4
+java -jar target/onezip-1.02-all.jar --cli c report.txt.lz4 report.txt
+java -jar target/onezip-1.02-all.jar --cli c backup.tar.lz4 folder --format tar.lz4
+java -jar target/onezip-1.02-all.jar --cli x backup.tar.lz4 -o restored --threads 1
+java -jar target/onezip-1.02-all.jar --cli l backup.tar.lz4
+java -jar target/onezip-1.02-all.jar --cli t report.txt.lz4
 ```
 
 單檔 LZ4 frame 不攜帶原始檔名，解出名稱取自 archive 去掉 `.lz4`；建議使用 `<原始名稱>.lz4`。多檔案、資料夾、Unicode／長檔名及空目錄使用 TAR.LZ4，保留既有 TAR metadata 與路徑檢查。兩種格式都沒有密碼加密。

@@ -74,6 +74,8 @@ public final class WindowChrome {
         bar.getStyleClass().add("window-controls");
         bar.setId("window-controls");
         bar.setPrefSize(full ? 138 : 46, 38);
+        bar.setMinSize(full ? 138 : 46, 38);
+        bar.setMaxSize(full ? 138 : 46, 38);
         bar.setManaged(false);
         if (full) {
             Button min = button("minimize", t("window.minimize")),
@@ -160,6 +162,10 @@ public final class WindowChrome {
         b.setId("window-" + name);
         b.getStyleClass().add("caption-command");
         b.setGraphic(icon(name));
+        // Skin defaults must not expand caption hit targets into the toolbar below.
+        b.setMinSize(46, 38);
+        b.setPrefSize(46, 38);
+        b.setMaxSize(46, 38);
         b.setFocusTraversable(false);
         b.setAccessibleText(label);
         b.setTooltip(new Tooltip(label));

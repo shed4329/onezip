@@ -25,7 +25,7 @@
 
 ## 重現
 
-本機工具已備妥，執行 `python benchmarks/prepare_native_toolchain.py`，再執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File benchmarks/try_native_image.ps1` 即可重建。前提是 `target/onezip-1.01-all.jar` 已由 Maven package 產生。
+本機工具已備妥，執行 `python benchmarks/prepare_native_toolchain.py`，再執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File benchmarks/try_native_image.ps1` 即可重建。前提是 `target/onezip-1.02-all.jar` 已由 Maven package 產生。
 
 其他電腦需先使用 [Microsoft 官方 bootstrapper](https://aka.ms/vs/17/release/vs_buildtools.exe) 建立 layout：確認 `Get-AuthenticodeSignature` 為 Valid／Microsoft Corporation 後，使用 `--layout "<專案>\.tools\native-toolchain\layout" --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --lang en-US --quiet --wait --norestart`。解壓腳本明確鎖定 14.44.17.14 套件；未來 layout 變版需更新與重新驗證。Windows SDK 需另外已安裝。
 

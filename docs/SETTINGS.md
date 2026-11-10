@@ -49,3 +49,15 @@ not enable missing GUI features and can be removed after migration.
 
 Test isolation: `-Donezip.settings.dir=<directory>` and
 `-Donezip.settings.legacy-dir=<directory>` override locations for that JVM.
+
+
+Extraction preferences include browsing inside a single root folder, opening the destination
+on success, retaining the progress window, parallel worker defaults, and legacy ZIP creator
+encoding hints. Manual encoding overrides automatic hints; marked UTF-8/Unicode metadata keeps
+priority. Mixed creator metadata or invalid Unix UTF-8 uses the existing fallback.
+
+“Extract both codec and TAR contents in one step” applies to TGZ/TAR.GZ/TAR.GZIP and TBZ
+variants (also the other supported compressed TAR formats). When disabled, extraction produces
+one `.tar`; when enabled, it produces the contained files. A plain `.gz` or `.gzip` stream still
+extracts its one payload. The extraction dialog can override this preference for one operation.
+GZIP creation defaults to `.gz`; both `.gz` and `.gzip` are readable.

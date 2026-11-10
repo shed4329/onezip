@@ -32,6 +32,11 @@ TAR／GZIP／TAR.GZ 也使用相同 Java 命令：`c backup.tar folder`、`c rep
 # 列出標頭中的目錄，不驗證壓縮 payload
 .\onezip.cmd --cli l backup.7z
 
+# 舊 ZIP 檔名亂碼時，指定建立該 ZIP 時使用的編碼
+.\onezip.cmd --cli l legacy.zip --encoding GB18030
+.\onezip.cmd --cli x legacy.zip --encoding Big5 -o restored
+.\onezip.cmd --cli t legacy.zip --encoding Shift_JIS
+
 # 解碼所有項目並驗證大小、CRC／驗證碼，不寫出任何解壓檔案
 .\onezip.cmd --cli t backup.7z
 
@@ -41,7 +46,7 @@ TAR／GZIP／TAR.GZ 也使用相同 Java 命令：`c backup.tar folder`、`c rep
 .\onezip.cmd gui
 
 # 原始 JAR 使用同一套命令；不需要 Windows 腳本
-java -jar target/onezip-1.01-all.jar --cli t backup.7z
+java -jar target/onezip-1.02-all.jar --cli t backup.7z
 ```
 
 壓縮別名為 `c`、`a`、`compress`；解壓為 `x`、`extract`；列表為 `l`、`list`；測試為 `t`、`test`。`a` 目前只建立新檔，沒有追加／更新語意。既有壓縮檔和解壓目的檔案都不覆蓋；遇到衝突回傳失敗。空資料夾、中文名稱、多個來源及所有格式限制均與 GUI 相同。
@@ -54,6 +59,7 @@ RAR／RAR5 的資料／標頭加密沿用相同密碼選項，RAR4 PPMd 也可�
 - `-t 0..64` / `--threads 0..64`：壓縮及解壓的 worker 上限；0 自動、1 順序，仍受 heap 與獨立工作數限制。TAR 打包與單 GZIP 解碼維持循序，詳見格式文件。GUI 預設 0。由 Java `args` 解析，也接受 `-t:4` 與 `--threads=4`；列表及測試命令不接受此選項。
 - `-f <格式>` / `--format <格式>`：`zip`、`7z`、`tar`、`gz`／`gzip`、`tgz`／`tar.gz`／`tar.gzip`、`lz4`、`tar.lz4`、`xz`、`tar.xz`／`txz`、`bz2`／`bzip2`、`tar.bz2`／`tar.bzip2`／`tbz2`／`tbz`；也可由輸出副檔名推斷。指定格式須與副檔名相符。
 - `-o <資料夾>` / `--output <資料夾>`：僅適用於解壓。
+- `--encoding <編碼>`：列表、解壓、測試舊 ZIP 時使用的檔名備援編碼，預設 `IBM437`；例如 `GB18030`、`Big5`、`Shift_JIS`。UTF-8 標記或 Unicode 檔名欄位仍優先，不改變檔案內容的編碼，也不改變其他格式的解碼規則。壓縮命令不接受此選項，ZIP 寫入固定使用 UTF-8。未知、無效或重複的編碼選項回傳退出碼 2。
 - `-p <密碼>` / `--password <密碼>`：提供密碼值。
 - `--password-env <環境變數名稱>`：從環境變數取得密碼；缺少變數會回傳用法錯誤。
 - `--ask-password`：使用終端的隱藏密碼輸入。重新導向／沒有互動終端時回傳用法錯誤，可改用環境變數。密碼 buffer 在作業完成後清除。
@@ -64,12 +70,12 @@ RAR／RAR5 的資料／標頭加密沿用相同密碼選項，RAR4 PPMd 也可�
 
 接受 `--level=5`、`--output=folder` 等長選項形式，及常見的 `-l:5`、`-fmt:7z`、`-o:folder`、`-p:value`。選項可放在子命令後的路徑前或後；重複、未知或不適用的選項會被拒絕。
 
-例如`java -jar target/onezip-1.01-all.jar --cli c parallel.7z folder -l:5 -t:4`；不需要Windows腳本解析命令或執行緒參數。
+例如`java -jar target/onezip-1.02-all.jar --cli c parallel.7z folder -l:5 -t:4`；不需要Windows腳本解析命令或執行緒參數。
 
 ```powershell
-java -jar target/onezip-1.01-all.jar --cli c backup.zip folder --threads 4
-java -jar target/onezip-1.01-all.jar --cli x backup.zip -o restored --threads 4
-java -jar target/onezip-1.01-all.jar --cli x backup.7z -o restored7z -t:4
+java -jar target/onezip-1.02-all.jar --cli c backup.zip folder --threads 4
+java -jar target/onezip-1.02-all.jar --cli x backup.zip -o restored --threads 4
+java -jar target/onezip-1.02-all.jar --cli x backup.7z -o restored7z -t:4
 ```
 
 ZIP 按獨立項目並行；至少 4 MiB 的單檔也可將 DEFLATE 分段並行壓縮，片段保留既有 32 KiB 歷史。單檔解碼仍依序執行。7z 解壓按獨立 folder 並行，同一 solid folder 內仍依序解碼；即使壓縮時使用多 worker，保留字典的片段也不等於能獨立解碼。小包、單 folder 或 I/O 受限時，多執行緒可能沒有加速；可以用 1 停用。詳見[排程與資源限制](THREADING.md)。
@@ -104,7 +110,7 @@ Ctrl+C 進入 JVM 的正常 shutdown 流程時，CLI 會通知核心取消並等
 ```powershell
 .\mvnw.cmd test
 .\mvnw.cmd package
-python scripts/verify-java-encoders.py target/onezip-1.01-all.jar
+python scripts/verify-java-encoders.py target/onezip-1.02-all.jar
 ```
 
 ## 統一啟動入口

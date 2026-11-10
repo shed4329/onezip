@@ -5,12 +5,12 @@
 GUI 的壓縮格式選單與 Java CLI `args` 已支援 TAR、GZIP、TAR.GZ；`c`／`x`／`l`／`t` 都可用。建立及讀取接受 `.tar`、`.gz`／`.gzip`、`.tar.gz`／`.tar.gzip`／`.tgz`。TAR 僅打包，不會壓縮；GZIP 使用現有自製 DEFLATE，單獨 GZIP 只接受一個一般檔案，多檔案與資料夾使用 TAR.GZ。這些格式不提供密碼加密。
 
 ```powershell
-java -jar target/onezip-1.01-all.jar --cli c backup.tar folder1 folder2
-java -jar target/onezip-1.01-all.jar --cli c report.txt.gz report.txt --level 5 --threads 4
-java -jar target/onezip-1.01-all.jar --cli c backup.tar.gz folder --level 5 --threads 4
-java -jar target/onezip-1.01-all.jar --cli x backup.tgz -o restored --threads 4
-java -jar target/onezip-1.01-all.jar --cli l backup.tar.gz
-java -jar target/onezip-1.01-all.jar --cli t report.txt.gzip
+java -jar target/onezip-1.02-all.jar --cli c backup.tar folder1 folder2
+java -jar target/onezip-1.02-all.jar --cli c report.txt.gz report.txt --level 5 --threads 4
+java -jar target/onezip-1.02-all.jar --cli c backup.tar.gz folder --level 5 --threads 4
+java -jar target/onezip-1.02-all.jar --cli x backup.tgz -o restored --threads 4
+java -jar target/onezip-1.02-all.jar --cli l backup.tar.gz
+java -jar target/onezip-1.02-all.jar --cli t report.txt.gzip
 ```
 
 TAR 寫入 USTAR 格式，長檔名與 Unicode 路徑使用 POSIX PAX `path`；大數值可用正值 base-256 欄位。讀取支援常見 V7、USTAR prefix、POSIX PAX path／size／global header 與 GNU long-name，檢查每個標頭 checksum、大小、padding 範圍及完整雙零結尾。拒絕連結、裝置、FIFO、sparse 和其他特殊項目；不還原擁有者、Unix 權限或 mtime。名稱使用 UTF-8，沒有猜測舊系統編碼。TAR 只有標頭 checksum，沒有內容 CRC，不能聲稱能偵測任意 payload 位元翻轉。

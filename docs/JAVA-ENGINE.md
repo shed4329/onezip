@@ -71,7 +71,7 @@ DEFLATE 每區塊最多 65535 bytes，保留前區塊最後 32 KiB 字典。先�
 .\mvnw.cmd test
 .\mvnw.cmd -Dtest=GuiSmokeTest test
 .\mvnw.cmd package
-python scripts/verify-java-encoders.py target/onezip-1.01-all.jar
+python scripts/verify-java-encoders.py target/onezip-1.02-all.jar
 ```
 
 單元測試雙向交叉驗證：新編碼器輸出交由 XZ、JDK ZIP、Zip4j、Commons Compress 讀取；新解碼器輸入由上述獨立編碼器或 ReferenceArchive 產生。涵蓋各等級、三種 DEFLATE 區塊、LZMA 屬性組合、LZMA1 有／無結束碼、LZMA2 raw/continuation、字典繞回、BCJ 遮罩與邊界、ZIP64、solid／encoded header、中文、空項目、ZIP/7z 加密、錯誤密碼、HMAC/CRC 損壞、截斷、取消、路徑越界與拒絕覆蓋。

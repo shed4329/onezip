@@ -34,14 +34,19 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     private final SplitPane browser = new SplitPane();
     private final TextArea archiveComment = new TextArea();
 
-    private record Listing(ArchiveDirectory directory, String comment) {}
+    private record Listing(
+            ArchiveDirectory directory, String comment, java.nio.charset.Charset charset) {}
 
     private final javafx.beans.property.ReadOnlyIntegerWrapper selectionCount =
             new javafx.beans.property.ReadOnlyIntegerWrapper();
     private java.nio.charset.Charset filenameCharset = java.nio.charset.Charset.forName("IBM437");
+    private boolean manualEncoding;
+    private java.nio.charset.Charset activeCharset = filenameCharset;
     private char[] sessionPassword = new char[0];
     private String restorePath = "";
     private final Label selection = new Label();
+    private final Button cancelOpen = new Button(t("action.cancel"));
+    private final ArchiveDocumentOpener documents;
     private final Deque<ArchiveDirectory.Folder> past = new ArrayDeque<>(),
             future = new ArrayDeque<>();
     private ArchiveDirectory directory;
@@ -64,6 +69,18 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     private boolean closed;
 
     public ZipEntryPreview() {
+        this(FileManager::openDocument);
+    }
+
+    ZipEntryPreview(ArchiveDocumentOpener.DocumentLauncher launcher) {
+        documents =
+                new ArchiveDocumentOpener(
+                        status::setText,
+                        value -> {
+                            cancelOpen.setVisible(value);
+                            cancelOpen.setManaged(value);
+                        },
+                        launcher);
         setSpacing(0);
         setPadding(Insets.EMPTY);
         setId("zip-entry-preview");
@@ -209,6 +226,12 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                     } else if (e.isAltDown() && e.getCode() == KeyCode.RIGHT) {
                         forward.fire();
                         e.consume();
+                    } else if (e.isAltDown() && e.getCode() == KeyCode.UP) {
+                        up.fire();
+                        e.consume();
+                    } else if (e.getCode() == KeyCode.F5) {
+                        reloadCurrentFolder();
+                        e.consume();
                     }
                 });
         name.setPrefWidth(260);
@@ -235,7 +258,11 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         busy(false);
         status.setWrapText(true);
         status.setMaxWidth(Double.MAX_VALUE);
-        HBox header = new HBox(8, progress, status, selection);
+        cancelOpen.setId("document-open-cancel");
+        cancelOpen.setVisible(false);
+        cancelOpen.setManaged(false);
+        cancelOpen.setOnAction(e -> documents.cancel());
+        HBox header = new HBox(8, progress, status, selection, cancelOpen);
         HBox.setHgrow(status, Priority.ALWAYS);
         header.getStyleClass().add("archive-statusbar");
         header.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
@@ -350,7 +377,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     }
 
     public java.nio.charset.Charset filenameCharset() {
-        return filenameCharset;
+        return activeCharset;
     }
 
     public void reloadCurrentFolder() {
@@ -361,8 +388,9 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     }
 
     public void setFilenameEncoding(String name) {
+        manualEncoding = true;
         filenameCharset = java.nio.charset.Charset.forName(name);
-        if (selected != null) loadArchive(selected, sessionPassword.clone());
+        reloadCurrentFolder();
     }
 
     private void updateRows() {
@@ -388,6 +416,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
 
     /** Called on the FX thread by both the file chooser and drag/drop selection. */
     public void showArchive(Path archive) {
+        manualEncoding = false;
         loadArchive(archive, new char[0]);
     }
 
@@ -396,6 +425,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
             Arrays.fill(password, '\0');
             return;
         }
+        documents.reset();
         Arrays.fill(sessionPassword, '\0');
         sessionPassword = password.clone();
         restorePath = "";
@@ -420,18 +450,32 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         placeholder.setText(t("archive.reading"));
         busy(true);
         Path source = archive;
+        boolean automatic = !manualEncoding;
+        java.nio.charset.Charset fallback = filenameCharset;
         Task<Listing> task =
                 new Task<>() {
                     @Override
                     protected Listing call() throws Exception {
                         try {
+                            java.nio.charset.Charset encoding =
+                                    automatic
+                                            ? cn.shed4329.onezip.engine.ZipFilenameEncoding.detect(
+                                                    source,
+                                                    fallback,
+                                                    cn.shed4329.onezip.setting.ExtractionPreferences
+                                                            .macCharset(),
+                                                    cn.shed4329.onezip.setting.ExtractionPreferences
+                                                            .unixUtf8(),
+                                                    this::isCancelled)
+                                            : fallback;
                             var result =
                                     engine.listArchive(
-                                            source, password, this::isCancelled, filenameCharset);
+                                            source, password, this::isCancelled, encoding);
                             return new Listing(
                                     ArchiveDirectory.fromDetails(
                                             result.entries(), this::isCancelled),
-                                    result.comment());
+                                    result.comment(),
+                                    encoding);
                         } finally {
                             Arrays.fill(password, '\0');
                         }
@@ -442,9 +486,15 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                 e -> {
                     if (closed || current != task) return;
                     busy(false);
+                    activeCharset = task.getValue().charset();
                     directory = task.getValue().directory();
                     archiveComment.setText(task.getValue().comment());
                     var target = directory.root();
+                    if (restorePath.isEmpty()
+                            && cn.shed4329.onezip.setting.ExtractionPreferences.showRootContents()
+                            && target.children().size() == 1
+                            && target.children().getFirst().directory())
+                        target = directory.folder(target.children().getFirst());
                     for (String part : restorePath.split("/")) {
                         if (part.isEmpty()) continue;
                         ArchiveDirectory.Folder match = null;
@@ -497,6 +547,8 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         if (directory != null && item != null) {
             var next = directory.folder(item);
             if (next != null) navigate(next);
+            else if (!item.directory() && selected != null)
+                documents.open(selected, item, activeCharset, sessionPassword);
         }
     }
 
@@ -576,6 +628,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     public void close() {
         if (closed) return;
         closed = true;
+        documents.close();
         if (current != null) current.cancel(true);
         current = null;
         loader.shutdownNow();

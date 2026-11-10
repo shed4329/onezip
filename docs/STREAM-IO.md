@@ -52,7 +52,7 @@ try (DeflateInputStream restored = new DeflateInputStream(
 原有 `Files.newInputStream`／`Files.newOutputStream` 已是 NIO.2 介面。實驗比較的是直接控制 FileChannel 和緩衝策略，不是簡單的「舊 I/O 對新 I/O」。可用 JVM property 選擇實驗後端，放在 `-jar` 前面：
 
 ```powershell
-java -Donezip.io=nio-heap -jar target/onezip-1.01-all.jar c data.zip folder -t:8
+java -Donezip.io=nio-heap -jar target/onezip-1.02-all.jar c data.zip folder -t:8
 ```
 
 - `stream`：既有 Files 串流；ZIP archive 使用原有 BufferedOutputStream。

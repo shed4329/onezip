@@ -34,11 +34,13 @@ public final class ZipEditor {
         if (!prefix.isEmpty()
                 && (!prefix.endsWith("/")
                         || prefix.startsWith("/")
+                        || prefix.indexOf(':') >= 0
+                        || prefix.indexOf('\0') >= 0
                         || Arrays.stream(prefix.split("/"))
                                 .anyMatch(
                                         p -> p.equals("..") || p.equals(".") || p.contains("\\"))))
             throw new IOException("当前归档路径不适合添加文件");
-        Catalog original = catalog(archive, charset);
+        Catalog original = catalog(archive, charset, cancelled);
         List<Source> sources = collect(additions, prefix, archive, cancelled);
         Set<String> names = new HashSet<>();
         for (Source source : sources)
@@ -77,17 +79,7 @@ public final class ZipEditor {
             if (prior != null && !prior.equals(source.name))
                 throw new IOException("存在仅大小写不同的项目：" + source.name);
         }
-        for (Source source : sources) {
-            String name = source.name;
-            if (!source.directory && retained.contains(name + "/"))
-                throw new IOException("同名文件夹已存在：" + name);
-            String clean = source.directory ? name.substring(0, name.length() - 1) : name;
-            if (source.directory && retained.contains(clean))
-                throw new IOException("同名文件已存在：" + clean);
-            for (int slash = clean.indexOf('/'); slash >= 0; slash = clean.indexOf('/', slash + 1))
-                if (retained.contains(clean.substring(0, slash)))
-                    throw new IOException("父路径是文件：" + clean);
-        }
+        validatePaths(keep, sources);
         if (sources.isEmpty() && keep.size() == original.entries.size()) {
             ReadSupport.check(cancelled);
             return;
@@ -105,7 +97,9 @@ public final class ZipEditor {
                                 writer.begin(
                                         source.name, source.directory, source.size, source.times)) {
                             if (!source.directory)
-                                try (InputStream in = Files.newInputStream(source.path)) {
+                                try (InputStream in =
+                                        Files.newInputStream(
+                                                source.path, LinkOption.NOFOLLOW_LINKS)) {
                                     int n;
                                     while ((n = in.read(buffer)) != -1) {
                                         ReadSupport.check(cancelled);
@@ -116,7 +110,7 @@ public final class ZipEditor {
                     }
                     writer.finish();
                 }
-                fresh = catalog(added, Charset.forName("UTF-8"));
+                fresh = catalog(added, Charset.forName("UTF-8"), cancelled);
             }
             if (keep.size() + (fresh == null ? 0 : fresh.entries.size()) >= 65535)
                 throw new IOException("编辑暂支持 ZIP32，项目数不能超过 65534");
@@ -152,6 +146,42 @@ public final class ZipEditor {
             if (added != null) Files.deleteIfExists(added);
             if (staging != null) Files.deleteIfExists(staging);
         }
+    }
+
+    /**
+     * Checks the resulting namespace, including implicit directories and earlier additions. Windows
+     * extraction treats case variants as the same path even when ZIP names differ. Existing
+     * unrelated collisions are preserved; an edit must not introduce a new one.
+     */
+    private static void validatePaths(List<Record> retained, List<Source> additions)
+            throws IOException {
+        Set<String> files = new HashSet<>(), directories = new HashSet<>();
+        for (Record record : retained)
+            registerPath(record.name, record.directory, files, directories);
+        for (Source source : additions) {
+            String path = pathKey(source.name);
+            if (files.contains(path) || !source.directory && directories.contains(path))
+                throw new IOException("文件与文件夹路径冲突：" + source.name);
+            for (int slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1))
+                if (files.contains(path.substring(0, slash)))
+                    throw new IOException("父路径是文件：" + source.name);
+            registerPath(source.name, source.directory, files, directories);
+        }
+    }
+
+    private static void registerPath(
+            String name, boolean directory, Set<String> files, Set<String> directories) {
+        String path = pathKey(name);
+        (directory ? directories : files).add(path);
+        for (int slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1))
+            directories.add(path.substring(0, slash));
+    }
+
+    private static String pathKey(String name) {
+        StringJoiner key = new StringJoiner("/");
+        for (String part : name.replace('\\', '/').toLowerCase(Locale.ROOT).split("/"))
+            if (!part.isEmpty() && !part.equals(".")) key.add(part);
+        return key.toString();
     }
 
     private static List<Source> collect(
@@ -196,8 +226,9 @@ public final class ZipEditor {
         return sources;
     }
 
-    private static Catalog catalog(Path path, Charset charset) throws IOException {
-        try (ZipArchiveReader reader = new ZipArchiveReader(path, null, null, charset);
+    private static Catalog catalog(Path path, Charset charset, BooleanSupplier cancelled)
+            throws IOException {
+        try (ZipArchiveReader reader = new ZipArchiveReader(path, null, cancelled, charset);
                 RandomAccessFile file = new RandomAccessFile(path.toFile(), "r")) {
             long end = ZipArchiveReader.endRecord(file);
             file.seek(end);
@@ -214,6 +245,7 @@ public final class ZipEditor {
             List<Record> records = new ArrayList<>();
             file.seek(central);
             for (int i = 0; i < count; i++) {
+                ReadSupport.check(cancelled);
                 byte[] fixed = new byte[46];
                 file.readFully(fixed);
                 int variable = (int) (le(fixed, 28, 2) + le(fixed, 30, 2) + le(fixed, 32, 2));

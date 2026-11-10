@@ -8,13 +8,13 @@ Commands from the repository root:
 
 ```powershell
 ./mvnw.cmd test package javadoc:javadoc
-python scripts/verify-java-encoders.py target/onezip-1.01-all.jar
+python scripts/verify-java-encoders.py target/onezip-1.02-all.jar
 python scripts/verify-public-content.py
 ./scripts/Format-Code.ps1 -Check
 ./scripts/Build-Distribution.ps1
 ```
 
-Before publishing, check tracked content for user-profile paths and credentials with
+Before publishing, check tracked and unignored new content for user-profile paths and credentials with
 `verify-public-content.py`, and visually review every public screenshot. This check
 does not inspect Git history or replace a complete secret audit. Build helpers use
 `-JdkHome`, `JAVA_HOME`, or `javac.exe` on PATH; do not add a developer's install path
@@ -33,8 +33,8 @@ excluded. Key API documentation describes ownership, cancellation, no-overwrite
 and temporary-space contracts; this is not a claim of complete member coverage.
 Generated API documentation is under `target/reports/apidocs/index.html`.
 
-Maven retains the named-module artifact as `target/onezip-1.01.jar`.
-The separate `target/onezip-1.01-all.jar` includes GUI dependencies for
+Maven retains the named-module artifact as `target/onezip-1.02.jar`.
+The separate `target/onezip-1.02-all.jar` includes GUI dependencies for
 `java -jar` compatibility; its merged dependency descriptors are stripped.
 Do not put that standalone JAR on a JPMS module path. Keeping the primary artifact
 modular also allows `package javadoc:javadoc` in the same Maven invocation.
@@ -70,7 +70,7 @@ remove CPU or dictionary-memory costs. No preview/incubator API is required.
 ## Packaging
 
 The desktop entry defaults to GUI file browsing. Use `OneZip.exe --cli <command>`
-or `java -jar onezip-1.01-all.jar --cli <command>` for headless work.
+or `java -jar onezip-1.02-all.jar --cli <command>` for headless work.
 `OneZipCLI.exe` invokes a small shim which prepends `--cli` to that same entry.
 It does not maintain a second command implementation.
 
