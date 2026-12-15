@@ -59,7 +59,8 @@ def paginated(url, token):
 
 
 def git(*args):
-    return subprocess.check_output(["git", *args], text=True, encoding="utf-8", errors="replace")
+    # Binary capture avoids universal-newline conversion of CR bytes in a diff.
+    return subprocess.check_output(["git", *args]).decode("utf-8", errors="replace")
 
 
 def off_peak(now):
@@ -70,6 +71,12 @@ def off_peak(now):
 def review_marker(base, tag, head):
     tag_hash = hashlib.sha256(tag.encode("utf-8")).hexdigest()
     return f"<!-- onezip-deepseek-release-review:{base}:{tag_hash}:{head} -->"
+
+
+def is_checkpoint(comment, marker):
+    body = comment.get("body") or ""
+    return (comment.get("user", {}).get("login") == "github-actions[bot]"
+            and body.partition("\n")[0] == marker)
 
 
 def chunks(text):
@@ -217,7 +224,7 @@ def main():
                 raise RuntimeError("Invalid PR head SHA")
             marker = review_marker(base, tag, head)
             comments = paginated(f"{root}/issues/{number}/comments", token)
-            if any(c.get("user", {}).get("login") == "github-actions[bot]" and marker in c.get("body", "") for c in comments):
+            if any(is_checkpoint(c, marker) for c in comments):
                 print(f"PR #{number}: a review or checkpoint already exists; no automatic retry")
                 continue
             git("fetch", "--no-tags", "origin", f"refs/pull/{number}/head")

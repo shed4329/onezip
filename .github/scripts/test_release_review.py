@@ -39,6 +39,18 @@ class ReleaseReviewTest(unittest.TestCase):
         self.assertNotEqual(review.review_marker("a" * 40, "1.02", "b" * 40),
                             review.review_marker("a" * 40, "1.03", "b" * 40))
 
+    def test_checkpoint_marker_must_be_the_first_line_of_a_bot_comment(self):
+        marker = review.review_marker("a" * 40, "1.02", "b" * 40)
+        bot = {"login": "github-actions[bot]"}
+        self.assertTrue(review.is_checkpoint({"user": bot, "body": marker + "\nreport"}, marker))
+        self.assertFalse(review.is_checkpoint({"user": bot, "body": "report\n" + marker}, marker))
+        self.assertFalse(review.is_checkpoint({"user": {"login": "someone"}, "body": marker}, marker))
+
+    def test_git_output_preserves_embedded_carriage_returns(self):
+        for raw in (b"+alpha\rbeta\n", b"+alpha\nbeta\n"):
+            with self.subTest(raw=raw), patch.object(review.subprocess, "check_output", return_value=raw):
+                self.assertEqual(raw.decode("utf-8"), review.git("diff"))
+
     def test_usage_accounting_and_budget_admission(self):
         Path("target").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir="target") as temp:
