@@ -4,6 +4,7 @@
   <groupId>cn.shed4329</groupId><artifactId>onezip</artifactId><version>1.02</version>
   <properties><maven.compiler.release>21</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
   <dependencies>
+    <dependency><groupId>net.java.dev.jna</groupId><artifactId>jna</artifactId><version>5.17.0</version></dependency>
     <dependency><groupId>org.openjfx</groupId><artifactId>javafx-fxml</artifactId><version>21.0.8</version></dependency>
     <dependency><groupId>org.openjfx</groupId><artifactId>javafx-controls</artifactId><version>21.0.8</version></dependency>
     <dependency><groupId>org.jfxtras</groupId><artifactId>jmetro</artifactId><version>11.6.16</version>

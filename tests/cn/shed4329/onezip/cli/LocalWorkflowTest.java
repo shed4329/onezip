@@ -3,6 +3,7 @@ package cn.shed4329.onezip.cli;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -73,7 +74,8 @@ class LocalWorkflowTest {
         Path java = Path.of(System.getProperty("java.home"), "bin",
                 System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java");
         List<String> command = new ArrayList<>(List.of(java.toString(), "-Djava.awt.headless=true",
-                "-cp", Path.of("target/classes").toAbsolutePath().toString(),
+                "-cp", Path.of("target/classes").toAbsolutePath() + File.pathSeparator
+                        + Path.of(com.sun.jna.Native.class.getProtectionDomain().getCodeSource().getLocation().toURI()),
                 "cn.shed4329.onezip.CliLauncher"));
         command.addAll(List.of(args));
         Path log = Files.createTempFile(temp, "onezip-process-", ".log");

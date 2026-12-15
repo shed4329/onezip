@@ -194,17 +194,17 @@ class CommandLineTest {
         finally{Thread.interrupted();}
     }
     @Test void plainJvmNeedsNoJavaFxClassesAndPreservesCallerDirectory()throws Exception{
-        Files.writeString(temp.resolve("-dash 中文.txt"),"source content");
+        Files.writeString(temp.resolve("-dash 中文🚀.txt"),"source content");
         assertEquals(0,process("--help").code);assertEquals(2,process("unknown-command").code);
-        assertEquals(0,process("c","relative archive.zip","-q","--","-dash 中文.txt").code);
+        assertEquals(0,process("c","relative archive.zip","-q","--","-dash 中文🚀.txt").code);
         assertTrue(Files.isRegularFile(temp.resolve("relative archive.zip")));
         assertEquals(0,process("x","relative archive.zip","-q").code);
-        assertEquals("source content",Files.readString(temp.resolve("relative archive/-dash 中文.txt")));
+        assertEquals("source content",Files.readString(temp.resolve("relative archive/-dash 中文🚀.txt")));
         assertEquals(0,process("t","relative archive.zip","--quiet").code);
         assertEquals(1,process("t","missing.zip").code);
     }
     private Result process(String... args)throws Exception{
-        List<String> command=new ArrayList<>();command.add(Path.of(System.getProperty("java.home"),"bin",System.getProperty("os.name").startsWith("Windows")?"java.exe":"java").toString());command.add("-Djava.awt.headless=true");command.add("-cp");command.add(Path.of("target/classes").toAbsolutePath().toString());command.add("cn.shed4329.onezip.Launcher");command.add("--cli");command.addAll(List.of(args));
+        List<String> command=new ArrayList<>();command.add(Path.of(System.getProperty("java.home"),"bin",System.getProperty("os.name").startsWith("Windows")?"java.exe":"java").toString());command.add("-Djava.awt.headless=true");command.add("-cp");command.add(Path.of("target/classes").toAbsolutePath()+File.pathSeparator+Path.of(com.sun.jna.Native.class.getProtectionDomain().getCodeSource().getLocation().toURI()));command.add("cn.shed4329.onezip.Launcher");command.add("--cli");command.addAll(List.of(args));
         Path log=Files.createTempFile(temp,"cli-",".txt");Process process=new ProcessBuilder(command).directory(temp.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try{assertTrue(process.waitFor(30,TimeUnit.SECONDS),"CLI hung or tried to open the GUI");return new Result(process.exitValue(),Files.readString(log),"");}
         finally{process.destroyForcibly();}

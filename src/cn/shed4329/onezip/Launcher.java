@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 /** Routes shell file arguments to the desktop while keeping explicit CLI commands headless. */
 public final class Launcher {
     public static void main(String[] args) {
+        args = WindowsCommandLine.recover(args);
         String[] desktop = desktopArguments(args);
         if (desktop != null) {
             cn.shed4329.onezip.i18n.I18n.initialize();
