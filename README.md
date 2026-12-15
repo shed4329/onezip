@@ -43,7 +43,9 @@ merging a PR, request a review on its current head by commenting
 `@coderabbitai review` (or `@coderabbitai full review`). If the PR changes after
 the review, request another review before merging. Check that CodeRabbit
 actually reviewed the current commit: a skipped or rate-limited check can count
-as passing and does not prove that review occurred.
+as passing and does not prove that review occurred. Automatic approval is
+enabled; it requires the latest commit to be reviewed and applicable findings
+and checks to be resolved. A skipped review cannot be automatically approved.
 
 For a major release, add the `major-release-review` label to a non-draft PR.
 At 00:17 Asia/Taipei, GitHub Actions reviews the text changes from the latest
