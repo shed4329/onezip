@@ -218,7 +218,13 @@ def main():
                                  {"body": f"{marker}\nDeepSeek 大版本審查進行中；若中斷，請查看 Actions 紀錄，避免自動重複扣費。"})
             checkpoint_id = int(checkpoint["id"])
             budget = Budget(os.environ.get("REVIEW_USAGE_LOG", "target/release-review/usage.jsonl"), number)
-            findings = [review_chunk(part, i, len(parts), key, budget) for i, part in enumerate(parts, 1)]
+            findings = []
+            for i, part in enumerate(parts, 1):
+                findings.append(review_chunk(part, i, len(parts), key, budget))
+                os.makedirs("target/release-review", exist_ok=True)
+                with open(f"target/release-review/pr-{number}-{head[:12]}-partial.md", "w", encoding="utf-8") as partial:
+                    partial.write("# 不完整審查：僅供診斷，不能當作完成的發版審查\n\n"
+                                  + "\n\n".join(f"### 第 {n} 組\n\n{finding}" for n, finding in enumerate(findings, 1)))
             if len((diff + "\n".join(findings)).encode("utf-8")) > MAX_SYNTHESIS_BYTES:
                 raise RuntimeError("Findings plus diff exceed cross-file synthesis limit")
             synthesis = review_chunk(diff, len(parts) + 1, len(parts), key, budget, findings=findings)
@@ -231,8 +237,11 @@ def main():
                     f"估算費用 US${budget.spent:.6f}（快取命中 {budget.totals['hit']}、未命中 {budget.totals['miss']}、輸出 {budget.totals['output']} tokens）；費率快照 2026-12-15，實際費用以 DeepSeek 為準。\n\n"
                     f"### 跨檔綜合\n\n{synthesis}\n\n"
                     + "\n\n".join(f"### 第 {i} 組\n\n{result}" for i, result in enumerate(findings, 1)))
+            os.makedirs("target/release-review", exist_ok=True)
+            with open(f"target/release-review/pr-{number}-{head[:12]}.md", "w", encoding="utf-8") as report:
+                report.write(body)
             if len(body.encode("utf-8")) > MAX_REPORT:
-                raise RuntimeError("Review exceeds GitHub comment limit; no partial review posted")
+                raise RuntimeError("Review exceeds GitHub comment limit; full report is in the Actions artifact")
             request(f"{root}/issues/comments/{checkpoint_id}", token, {"body": body}, method="PATCH")
             print(f"PR #{number}: review posted for {head}")
         except (RuntimeError, OSError, KeyError, ValueError, subprocess.CalledProcessError) as exc:
