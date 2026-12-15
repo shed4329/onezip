@@ -2,6 +2,8 @@ import datetime as dt
 import importlib.util
 import os
 from pathlib import Path
+from decimal import Decimal
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -17,10 +19,50 @@ class ReleaseReviewTest(unittest.TestCase):
         self.assertTrue(review.off_peak(dt.datetime(2026, 12, 15, 21, 59, tzinfo=utc)))
         self.assertFalse(review.off_peak(dt.datetime(2026, 12, 15, 22, 0, tzinfo=utc)))
         self.assertFalse(review.off_peak(dt.datetime(2026, 12, 15, 15, 59, tzinfo=utc)))
-        content = "中文\n" * 20000
+        content = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n" + "中文\n" * 100
         self.assertEqual(content, "".join(review.chunks(content)))
         with self.assertRaises(RuntimeError):
-            review.chunks("x" * (review.CHUNK_SIZE * review.MAX_CHUNKS + 1))
+            review.chunks("diff --git a/a b/a\n@@ -1 +1 @@\n" + "x" * (review.CHUNK_SIZE + 1))
+
+    def test_file_groups_do_not_split_hunks(self):
+        header = "diff --git a/a b/a\n--- a/a\n+++ b/a\n"
+        hunk1 = "@@ -1 +1 @@\n" + "+a\n" * 8000
+        hunk2 = "@@ -8001 +8001 @@\n" + "+b\n" * 8000
+        parts = review.chunks(header + hunk1 + hunk2)
+        self.assertEqual(2, len(parts))
+        self.assertIn(hunk1, parts[0])
+        self.assertIn(hunk2, parts[1])
+        self.assertTrue(all(part.startswith(header) for part in parts))
+
+    def test_usage_accounting_and_budget_admission(self):
+        Path("target").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir="target") as temp:
+            budget = review.Budget(str(Path(temp) / "usage.jsonl"), 4)
+            usage = {"prompt_cache_hit_tokens": 1000, "prompt_cache_miss_tokens": 2000,
+                     "prompt_tokens": 3000, "completion_tokens": 4000}
+            budget.account({"usage": usage}, "part-1")
+            self.assertEqual(Decimal("0.009262"), budget.spent)
+            self.assertEqual({"hit": 1000, "miss": 2000, "output": 4000}, budget.totals)
+            budget.spent = Decimal("4.999")
+            with self.assertRaisesRegex(RuntimeError, "US\\$5"):
+                budget.admit([{"role": "user", "content": "test"}], 8192, "part-2")
+            with self.assertRaisesRegex(RuntimeError, "usage missing"):
+                budget.account({}, "part-2")
+
+    def test_real_review_path_accounts_for_each_response(self):
+        Path("target").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir="target") as temp:
+            budget = review.Budget(str(Path(temp) / "usage.jsonl"), 4)
+            response = {"choices": [{"finish_reason": "stop", "message": {"content": "A finding"}}],
+                        "usage": {"prompt_cache_hit_tokens": 10, "prompt_cache_miss_tokens": 90,
+                                  "prompt_tokens": 100, "completion_tokens": 20}}
+            with patch.object(review, "off_peak", return_value=True), \
+                    patch.object(review, "request", return_value=response) as api:
+                self.assertEqual("A finding", review.review_chunk("diff", 1, 1, "fake", budget))
+                self.assertEqual("A finding", review.review_chunk("diff", 2, 1, "fake", budget, ["A finding"]))
+                self.assertEqual(2, api.call_count)
+            self.assertEqual({"hit": 20, "miss": 180, "output": 40}, budget.totals)
+            self.assertEqual(4, len(Path(budget.log_path).read_text(encoding="utf-8").splitlines()))
 
     def test_duplicate_review_does_not_call_model(self):
         head, base = "a" * 40, "b" * 40
@@ -31,7 +73,7 @@ class ReleaseReviewTest(unittest.TestCase):
             if "/pulls?" in url:
                 return iter([pr])
             return iter([{"user": {"login": "github-actions[bot]"}, "body": marker}])
-        def api(url, token, payload=None):
+        def api(url, token, payload=None, method=None):
             self.assertTrue(url.endswith("/releases/latest"))
             return {"tag_name": "1.02"}
         with patch.dict(os.environ, {"GITHUB_REPOSITORY": "shed4329/onezip", "GITHUB_TOKEN": "test", "DEEPSEEK_API_KEY": "test"}), \
@@ -49,12 +91,17 @@ class ReleaseReviewTest(unittest.TestCase):
               "labels": [{"name": review.LABEL}]}
         def pages(url, token):
             return iter([pr] if "/pulls?" in url else [])
-        def api(url, token, payload=None):
+        def api(url, token, payload=None, method=None):
             if url.endswith("/releases/latest"):
                 return {"tag_name": "1.02"}
             if url.endswith("/pulls/4"):
                 return {"state": "open", "head": {"sha": "c" * 40}, "draft": False,
                         "labels": [{"name": review.LABEL}]}
+            if url.endswith("/issues/4/comments") and method is None:
+                return {"id": 10}
+            if url.endswith("/issues/comments/10") and method == "PATCH":
+                self.assertIn("未完成", payload["body"])
+                return {}
             self.fail("A stale review must not be published")
         def git(*args):
             if args[0] == "fetch": return ""
@@ -78,10 +125,12 @@ class ReleaseReviewTest(unittest.TestCase):
         published = []
         def pages(url, token):
             return iter([pr] if "/pulls?" in url else [])
-        def api(url, token, payload=None):
+        def api(url, token, payload=None, method=None):
             if url.endswith("/releases/latest"): return {"tag_name": "1.02"}
             if url.endswith("/pulls/4"): return {**pr, "state": "open"}
-            if url.endswith("/issues/4/comments"):
+            if url.endswith("/issues/4/comments") and method is None:
+                return {"id": 10}
+            if url.endswith("/issues/comments/10") and method == "PATCH":
                 published.append(payload["body"])
                 return {}
             self.fail(f"Unexpected endpoint: {url}")
@@ -99,7 +148,9 @@ class ReleaseReviewTest(unittest.TestCase):
                 patch.object(review.subprocess, "run") as ancestor, \
                 patch.object(review, "review_chunk", return_value="test finding") as model:
             review.main()
-            model.assert_called_once_with(diff, 1, 1, "test")
+            self.assertEqual(2, model.call_count)
+            self.assertEqual(diff, model.call_args_list[0].args[0])
+            self.assertEqual(["test finding"], model.call_args_list[1].kwargs["findings"])
             ancestor.assert_called_once()
             self.assertEqual(1, len(published))
             self.assertIn(f"{base}:{head}", published[0])

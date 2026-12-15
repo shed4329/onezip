@@ -49,11 +49,20 @@ For a major release, add the `major-release-review` label to a non-draft PR.
 At 00:17 Asia/Taipei, GitHub Actions reviews the text changes from the latest
 published release tag to the PR head with DeepSeek and posts a comment on the
 PR. Binary contents are not reviewed. The workflow avoids reviewing the same
-tag and head twice; a new commit requires another review. The scheduled
+tag and head twice; interrupted or failed reviews also need manual intervention
+before retrying to avoid duplicate charges. A new commit requires another review. The scheduled
 workflow runs only after it is merged to the default branch, requires the
 `DEEPSEEK_API_KEY` GitHub Actions secret, and may be delayed by GitHub. Failed,
 oversized or stale reviews must be resolved before release. Reviews consume API
-credits and send the release diff to DeepSeek. Release publication and the
-presence of a completed review are not automatically enforced by this workflow.
+credits and send the release diff to DeepSeek. It groups changes by file and
+whole diff hunk, then submits the full diff and findings for cross-file
+synthesis; oversized diffs stop rather than being silently truncated. Per-review
+estimated spending is limited to US$5 by conservative pre-request admission and
+reported token usage. The estimate is not a provider-enforced hard cap: token
+estimates, price changes, and failed or interrupted requests can make actual
+charges different or unknown. Usage records are uploaded as an Actions artifact.
+The price snapshot expires on 2027-01-15 and must then be checked and updated.
+Release publication and the presence of a completed review are not automatically
+enforced by this workflow.
 
 See [releases](https://github.com/shed4329/onezip/releases) for packaged applications.
