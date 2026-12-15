@@ -1,55 +1,39 @@
 # OneZip
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md)
+A Java 21 file archiver with a JavaFX interface and command-line support.
 
-A lightweight file archiver with a JavaFX Fluent interface, powered by Java 21.
+## Build and test
 
-Thanks to vibe coding, an old application gets a second life.
+Install JDK 21 and Maven, then run:
 
-[**Download the latest release →**](https://github.com/shed4329/onezip/releases/latest)
-
-![OneZip browsing a sample archive](docs/screenshots/extract.png)
-
-<details>
-<summary>Home and compression screens</summary>
-
-![Home](docs/screenshots/home.png)
-![Create an archive](docs/screenshots/compress.png)
-
-</details>
-
-## Features
-
-- Double-click text/image entries, configure TAR extraction layers, and choose legacy ZIP filename encodings.
-- Create and extract ZIP, 7z, TAR, GZIP, LZ4, XZ, BZIP2, and TAR combinations.
-- Open and extract RAR4/RAR5 archives.
-- Add, replace, and delete files in ZIP32 archives; create AES-256 encrypted ZIPs.
-- Multithreading, compression levels, live speed and progress, and cancellation.
-- Four interface languages, light/dark themes, accent colors, and customizable image backgrounds.
-- One application for GUI and CLI, with independently implemented Java compression codecs.
-
-## Get started
-
-On Windows, download the **x64 installer** or **x64/x86 portable ZIP**. Portable packages include Java: extract the whole folder and run `OneZip.exe`.
-
-For the command line, use `OneZipCLI.exe`:
-
-```powershell
-OneZipCLI.exe c backup.7z documents --threads 4
-OneZipCLI.exe x backup.7z -o restored
+```sh
+mvn test
+mvn package
 ```
 
-## Build from source
+The Maven configuration uses `src/` for application code and resources and `tests/` for tests and their fixtures. Third-party notices are in `licenses/` and alongside the relevant code and fixtures.
 
-With JDK 21 installed:
+### Local tests (Windows PowerShell)
+
+Run the normal local suite from any directory:
 
 ```powershell
-.\mvnw.cmd test package
-.\run-onezip.cmd
+& 'path/to/OneZip/tests/run-local.ps1'
 ```
 
-[CLI guide](docs/CLI.md) · [Settings](docs/SETTINGS.md) · [Supported formats and limits](docs/JAVA-ENGINE.md) · [Development](docs/DEVELOPMENT.md)
+From the project root, `./tests/run-local.ps1` is enough. The script uses the project's locally downloaded Maven 3.9.11 if available, otherwise Maven on `PATH`. It runs the existing Maven test suite and returns a nonzero exit code on failure. Reports are written to `target/surefire-reports/`.
 
-## License
+For a shorter feedback loop, select a test class or method with Maven Surefire syntax:
 
-[Apache-2.0](LICENSE). See [third-party notices](docs/THIRD-PARTY.md) for dependency, icon, and runtime licenses.
+```powershell
+./tests/run-local.ps1 -Test ArchiveEngineTest
+./tests/run-local.ps1 -Test 'ArchiveEngineTest#methodName'
+./tests/run-local.ps1 -Clean
+./tests/run-local.ps1 -Offline
+```
+
+`-Clean` removes previous Maven build outputs before the suite; `-Offline` requires Maven and all needed dependencies to be cached. The flags can be combined with `-Test`. GUI smoke tests are excluded by the existing Maven configuration and are not covered by this command. A future GitHub Actions workflow can separately check a fresh environment; this local script does not perform AI review.
+
+For local desktop acceptance by a human or a GUI-capable agent, see [the GUI agent test specification](tests/GUI_AGENT_TEST.md). It uses isolated fixtures and settings and requires actual interaction with the application.
+
+See [releases](https://github.com/shed4329/onezip/releases) for packaged applications.
