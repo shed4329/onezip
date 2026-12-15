@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: zh-TW
+reviews:
+  profile: chill
+  review_progress: true
+  fail_commit_status: true
+  auto_review:
+    enabled: false
+    auto_incremental_review: false
+    drafts: false
+    labels:
+      - review-ready
+  path_instructions:
+    - path: '**/*'
+      instructions: |
+        Focus on actionable bugs, regressions and missing tests. For archive
+        handling, check path traversal, overwrite protection, checksums,
+        encryption, cancellation and cleanup, concurrency and interoperability.

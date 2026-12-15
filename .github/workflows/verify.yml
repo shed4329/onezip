@@ -29,6 +29,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Test release review scheduling logic
+        run: python -m unittest discover -s .github/scripts -p test_release_review.py -v
       - name: Build and test with a fresh dependency repository
         shell: pwsh
         run: |
