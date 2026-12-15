@@ -6,16 +6,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-$localMaven = Join-Path $projectRoot '.mvn/apache-maven-3.9.11/bin/mvn.cmd'
-$mavenCommand = Get-Command mvn.cmd, mvn -ErrorAction SilentlyContinue | Select-Object -First 1
-if (Test-Path -LiteralPath $localMaven) {
-    $maven = $localMaven
-} elseif ($mavenCommand) {
-    $maven = $mavenCommand.Source
-} else {
-    Write-Error 'Maven was not found. Install Maven or place Maven 3.9.11 in .mvn/apache-maven-3.9.11.'
-    exit 1
-}
+$maven = Join-Path $projectRoot 'mvnw.cmd'
+if (!(Test-Path -LiteralPath $maven)) { throw 'Maven Wrapper is missing: mvnw.cmd' }
 
 $mavenArgs = @('--batch-mode', '--no-transfer-progress')
 if ($Offline) { $mavenArgs += '--offline' }

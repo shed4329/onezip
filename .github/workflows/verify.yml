@@ -1,17 +1,27 @@
-name: Fresh Windows verification
+name: Fresh environment verification
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   verify:
-    name: Java 21 / clean Maven repository
-    runs-on: windows-latest
+    name: Java 21 / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -21,7 +31,10 @@ jobs:
           java-version: '21'
       - name: Build and test with a fresh dependency repository
         shell: pwsh
-        run: mvn --batch-mode --no-transfer-progress "-Dmaven.repo.local=$env:RUNNER_TEMP/onezip-m2" clean verify
+        run: |
+          $wrapper = if ($IsWindows) { './mvnw.cmd' } else { './mvnw' }
+          & $wrapper --batch-mode --no-transfer-progress "-Dmaven.repo.local=$env:RUNNER_TEMP/onezip-m2" clean verify
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check packaged CLI entry point
         shell: pwsh
         run: |
@@ -33,7 +46,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: windows-junit-reports
+          name: junit-reports-${{ matrix.os }}
           path: target/surefire-reports/
           if-no-files-found: ignore
           retention-days: 14

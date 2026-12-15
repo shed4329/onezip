@@ -8,7 +8,7 @@ window capture, and approval.
 
 ## Scope and prerequisites
 
-- Windows desktop session, JDK 21 and Maven. The agent needs to inspect and
+- Windows desktop session and JDK 21. The Maven Wrapper supplies Maven. The agent needs to inspect and
   interact with the actual OneZip window, including native file dialogs.
 - Run against the current workspace and record its commit and uncommitted
   changes. Do not mistake an already running OneZip process for the test app.
@@ -23,7 +23,7 @@ window capture, and approval.
 
 ## Prepare
 
-1. Run `mvn test` and `mvn -DskipTests package` from the repository root. Record
+1. Run `./mvnw.cmd test` and `./mvnw.cmd -DskipTests package` from the repository root. Record
    the result and identify the generated `target/onezip-*-all.jar`. If either
    command fails, report the failure; do not use an old build as the current one.
 2. Create a unique run directory beneath `target/gui-agent/`. Create an input
