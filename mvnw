@@ -113,6 +113,7 @@ while IFS="=" read -r key value; do
   case "${key-}" in
   distributionUrl) distributionUrl=$(trim "${value-}") ;;
   distributionSha256Sum) distributionSha256Sum=$(trim "${value-}") ;;
+  distributionTarGzSha256Sum) distributionTarGzSha256Sum=$(trim "${value-}") ;;
   esac
 done <"$scriptDir/.mvn/wrapper/maven-wrapper.properties"
 [ -n "${distributionUrl-}" ] || die "cannot read distributionUrl property in $scriptDir/.mvn/wrapper/maven-wrapper.properties"
@@ -179,6 +180,11 @@ verbose "Downloading to: $TMP_DOWNLOAD_DIR/$distributionUrlName"
 if ! command -v unzip >/dev/null; then
   distributionUrl="${distributionUrl%.zip}.tar.gz"
   distributionUrlName="${distributionUrl##*/}"
+  # ZIP and tar.gz are different files and must have their own checksums.
+  if [ -n "${distributionSha256Sum-}" ]; then
+    [ -n "${distributionTarGzSha256Sum-}" ] || die "tar.gz SHA-256 is required when unzip is unavailable"
+    distributionSha256Sum="$distributionTarGzSha256Sum"
+  fi
 fi
 
 # verbose opt
