@@ -8,8 +8,6 @@ reviews:
     enabled: false
     auto_incremental_review: false
     drafts: false
-    labels:
-      - review-ready
   path_instructions:
     - path: '**/*'
       instructions: |

@@ -36,4 +36,24 @@ For a shorter feedback loop, select a test class or method with Maven Surefire s
 
 For local desktop acceptance by a human or a GUI-capable agent, see [the GUI agent test specification](tests/GUI_AGENT_TEST.md). It uses isolated fixtures and settings and requires actual interaction with the application.
 
+### Pull request and release reviews
+
+Commits run CI but do not automatically request a CodeRabbit review. Before
+merging a PR, request a review on its current head by commenting
+`@coderabbitai review` (or `@coderabbitai full review`). If the PR changes after
+the review, request another review before merging. Check that CodeRabbit
+actually reviewed the current commit: a skipped or rate-limited check can count
+as passing and does not prove that review occurred.
+
+For a major release, add the `major-release-review` label to a non-draft PR.
+At 00:17 Asia/Taipei, GitHub Actions reviews the text changes from the latest
+published release tag to the PR head with DeepSeek and posts a comment on the
+PR. Binary contents are not reviewed. The workflow avoids reviewing the same
+tag and head twice; a new commit requires another review. The scheduled
+workflow runs only after it is merged to the default branch, requires the
+`DEEPSEEK_API_KEY` GitHub Actions secret, and may be delayed by GitHub. Failed,
+oversized or stale reviews must be resolved before release. Reviews consume API
+credits and send the release diff to DeepSeek. Release publication and the
+presence of a completed review are not automatically enforced by this workflow.
+
 See [releases](https://github.com/shed4329/onezip/releases) for packaged applications.
