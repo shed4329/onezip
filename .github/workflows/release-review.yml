@@ -4,7 +4,6 @@ on:
   schedule:
     # 00:17 Asia/Taipei, away from GitHub's top-of-hour queue.
     - cron: '17 16 * * *'
-  workflow_dispatch:
 
 permissions:
   contents: read

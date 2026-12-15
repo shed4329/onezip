@@ -235,7 +235,7 @@
     "file": "crypto-test-rar4-long-password.rar",
     "bytes": 12178,
     "sha256": "0ac262fd2d21d25ee4bc2c2dd4897927460e1c47207406f5c44acf16e95b6825",
-    "source": "scripts/make-rar-crypto-fixtures.py",
+    "source": "tests/fixtures/rar/make-rar-crypto-fixtures.py",
     "parent": "test_read_format_rar_compress_best.safe.rar",
     "modification": "Encryption framing only; original compressed payload retained. Independently decoded by ReferenceArchive and hashes match original plaintext archive."
   },
@@ -243,7 +243,7 @@
     "file": "crypto-test-rar4-ppm-data.rar",
     "bytes": 12178,
     "sha256": "b1b1d67f544992823f506fcd520266e46f8643933251e5cee6e85ce00e4e976a",
-    "source": "scripts/make-rar-crypto-fixtures.py",
+    "source": "tests/fixtures/rar/make-rar-crypto-fixtures.py",
     "parent": "test_read_format_rar_compress_best.safe.rar",
     "modification": "Encryption framing only; original compressed payload retained. Independently decoded by ReferenceArchive and hashes match original plaintext archive."
   },
@@ -251,7 +251,7 @@
     "file": "crypto-test-rar4-solid-headers.rar",
     "bytes": 852,
     "sha256": "36a598994f4695aa735f06faa86e1bdb702a62b8001920cbed555db6a3cda18b",
-    "source": "scripts/make-rar-crypto-fixtures.py",
+    "source": "tests/fixtures/rar/make-rar-crypto-fixtures.py",
     "parent": "junrar-solid-rar4-solid.rar",
     "modification": "Encryption framing only; original compressed payload retained. Independently decoded by ReferenceArchive and hashes match original plaintext archive."
   },
@@ -259,7 +259,7 @@
     "file": "crypto-test-rar5-solid-data.rar",
     "bytes": 115961,
     "sha256": "0a6f685ce2f1e9c9daebf61a87cdcb35bcca892dda16e7802b0f7949f37edb9c",
-    "source": "scripts/make-rar-crypto-fixtures.py",
+    "source": "tests/fixtures/rar/make-rar-crypto-fixtures.py",
     "parent": "junrar-rar5unpack-m3-solid-128k.rar",
     "modification": "Encryption framing only; original compressed payload retained. Independently decoded by ReferenceArchive and hashes match original plaintext archive."
   },
@@ -267,7 +267,7 @@
     "file": "crypto-test-rar5-solid-headers.rar",
     "bytes": 116183,
     "sha256": "cde446c6757e7e76fbabd95ec832445ce12bd42aaf9abcd79473a8d3b29cebbd",
-    "source": "scripts/make-rar-crypto-fixtures.py",
+    "source": "tests/fixtures/rar/make-rar-crypto-fixtures.py",
     "parent": "junrar-rar5unpack-m3-solid-128k.rar",
     "modification": "Encryption framing only; original compressed payload retained. Independently decoded by ReferenceArchive and hashes match original plaintext archive."
   },

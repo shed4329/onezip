@@ -1,4 +1,5 @@
 import datetime as dt
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -34,6 +35,10 @@ class ReleaseReviewTest(unittest.TestCase):
         self.assertIn(hunk2, parts[1])
         self.assertTrue(all(part.startswith(header) for part in parts))
 
+    def test_same_commit_different_release_tags_have_different_checkpoints(self):
+        self.assertNotEqual(review.review_marker("a" * 40, "1.02", "b" * 40),
+                            review.review_marker("a" * 40, "1.03", "b" * 40))
+
     def test_usage_accounting_and_budget_admission(self):
         Path("target").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir="target") as temp:
@@ -44,8 +49,12 @@ class ReleaseReviewTest(unittest.TestCase):
             self.assertEqual(Decimal("0.009262"), budget.spent)
             self.assertEqual({"hit": 1000, "miss": 2000, "output": 4000}, budget.totals)
             budget.spent = Decimal("4.999")
-            with self.assertRaisesRegex(RuntimeError, "US\\$5"):
-                budget.admit([{"role": "user", "content": "test"}], 8192, "part-2")
+            with patch.object(review, "PRICE_CHECKED_UNTIL", dt.date.max):
+                with self.assertRaisesRegex(RuntimeError, "US\\$5"):
+                    budget.admit([{"role": "user", "content": "test"}], 8192, "part-2")
+            with patch.object(review, "PRICE_CHECKED_UNTIL", dt.date.min):
+                with self.assertRaisesRegex(RuntimeError, "price snapshot expired"):
+                    budget.admit([{"role": "user", "content": "test"}], 8192, "part-2")
             with self.assertRaisesRegex(RuntimeError, "usage missing"):
                 budget.account({}, "part-2")
 
@@ -57,18 +66,49 @@ class ReleaseReviewTest(unittest.TestCase):
                         "usage": {"prompt_cache_hit_tokens": 10, "prompt_cache_miss_tokens": 90,
                                   "prompt_tokens": 100, "completion_tokens": 20}}
             with patch.object(review, "off_peak", return_value=True), \
+                    patch.object(review, "PRICE_CHECKED_UNTIL", dt.date.max), \
                     patch.object(review, "request", return_value=response) as api:
-                self.assertEqual("A finding", review.review_chunk("diff", 1, 1, "fake", budget))
-                self.assertEqual("A finding", review.review_chunk("diff", 2, 1, "fake", budget, ["A finding"]))
+                self.assertEqual("A finding", review.review_chunk("diff", 1, 1, "fake", budget, lambda: None))
+                self.assertEqual("A finding", review.review_chunk("diff", 2, 1, "fake", budget, lambda: None, ["A finding"]))
                 self.assertEqual(2, api.call_count)
             self.assertEqual({"hit": 20, "miss": 180, "output": 40}, budget.totals)
             self.assertEqual(4, len(Path(budget.log_path).read_text(encoding="utf-8").splitlines()))
+
+    def test_ineligible_pr_never_sends_a_paid_request(self):
+        with tempfile.TemporaryDirectory(dir="target") as temp:
+            budget = review.Budget(str(Path(temp) / "usage.jsonl"), 4)
+            def deny():
+                raise RuntimeError("label removed")
+            with patch.object(review, "off_peak", return_value=True), \
+                    patch.object(review, "request") as api:
+                with self.assertRaisesRegex(RuntimeError, "label removed"):
+                    review.review_chunk("diff", 1, 1, "fake", budget, deny)
+                api.assert_not_called()
+                self.assertEqual(Decimal("0"), budget.spent)
+
+    def test_eligibility_requires_current_head_label_target_and_release(self):
+        head = "a" * 40
+        valid = {"state": "open", "head": {"sha": head}, "base": {"ref": "main"},
+                 "draft": False, "labels": [{"name": review.LABEL}]}
+        def check(pr, tag="1.02"):
+            def api(url, token):
+                return {"tag_name": tag} if url.endswith("/releases/latest") else pr
+            with patch.object(review, "request", side_effect=api):
+                review.ensure_eligible("https://api.github.com/repos/a/b", "fake", 4, head, "1.02")
+        check(valid)
+        for changed in ({"draft": True}, {"labels": []}, {"base": {"ref": "other"}},
+                        {"head": {"sha": "b" * 40}}, {"state": "closed"}):
+            with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                check({**valid, **changed})
+        with self.assertRaises(RuntimeError):
+            check(valid, "1.03")
 
     def test_duplicate_review_does_not_call_model(self):
         head, base = "a" * 40, "b" * 40
         pr = {"number": 4, "head": {"sha": head}, "draft": False,
               "labels": [{"name": review.LABEL}]}
-        marker = f"<!-- onezip-deepseek-release-review:{base}:{head} -->"
+        tag_hash = hashlib.sha256(b"1.02").hexdigest()
+        marker = f"<!-- onezip-deepseek-release-review:{base}:{tag_hash}:{head} -->"
         def pages(url, token):
             if "/pulls?" in url:
                 return iter([pr])
@@ -87,7 +127,7 @@ class ReleaseReviewTest(unittest.TestCase):
 
     def test_stale_pr_does_not_publish(self):
         head, base = "a" * 40, "b" * 40
-        pr = {"number": 4, "head": {"sha": head}, "draft": False,
+        pr = {"number": 4, "head": {"sha": head}, "base": {"ref": "main"}, "draft": False,
               "labels": [{"name": review.LABEL}]}
         def pages(url, token):
             return iter([pr] if "/pulls?" in url else [])
@@ -119,7 +159,7 @@ class ReleaseReviewTest(unittest.TestCase):
 
     def test_full_release_diff_is_reviewed_and_published(self):
         head, base = "a" * 40, "b" * 40
-        pr = {"number": 4, "head": {"sha": head}, "draft": False,
+        pr = {"number": 4, "head": {"sha": head}, "base": {"ref": "main"}, "draft": False,
               "labels": [{"name": review.LABEL}]}
         diff = "diff --git a/a b/a\n+change\n"
         published = []
@@ -153,7 +193,7 @@ class ReleaseReviewTest(unittest.TestCase):
             self.assertEqual(["test finding"], model.call_args_list[1].kwargs["findings"])
             ancestor.assert_called_once()
             self.assertEqual(1, len(published))
-            self.assertIn(f"{base}:{head}", published[0])
+            self.assertIn(f"{base}:{hashlib.sha256(b'1.02').hexdigest()}:{head}", published[0])
             self.assertIn("test finding", published[0])
 
 
