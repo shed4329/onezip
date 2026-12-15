@@ -161,15 +161,14 @@ case "${distributionUrl-}" in
 *) die "distributionUrl is not valid, must match *-bin.zip or maven-mvnd-*.zip, but found '${distributionUrl-}'" ;;
 esac
 
-# prepare tmp dir
-if TMP_DOWNLOAD_DIR="$(mktemp -d)" && [ -d "$TMP_DOWNLOAD_DIR" ]; then
+# Stage on the same filesystem as the Maven cache before publishing it.
+mkdir -p -- "${MAVEN_HOME%/*}"
+if TMP_DOWNLOAD_DIR="$(mktemp -d "${MAVEN_HOME%/*}/.mvnw-XXXXXXXX")" && [ -d "$TMP_DOWNLOAD_DIR" ]; then
   clean() { rm -rf -- "$TMP_DOWNLOAD_DIR"; }
   trap clean HUP INT TERM EXIT
 else
   die "cannot create temp dir"
 fi
-
-mkdir -p -- "${MAVEN_HOME%/*}"
 
 # Download and Install Apache Maven
 verbose "Couldn't find MAVEN_HOME, downloading and installing it ..."

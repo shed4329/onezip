@@ -87,6 +87,7 @@ class ReleaseReviewTest(unittest.TestCase):
             self.assertEqual(4, len(Path(budget.log_path).read_text(encoding="utf-8").splitlines()))
 
     def test_ineligible_pr_never_sends_a_paid_request(self):
+        Path("target").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir="target") as temp:
             budget = review.Budget(str(Path(temp) / "usage.jsonl"), 4)
             def deny():
@@ -106,7 +107,8 @@ class ReleaseReviewTest(unittest.TestCase):
             def api(url, token):
                 return {"tag_name": tag} if url.endswith("/releases/latest") else pr
             with patch.object(review, "request", side_effect=api):
-                review.ensure_eligible("https://api.github.com/repos/a/b", "fake", 4, head, "1.02")
+                with patch.object(review, "remote_tag_commit", return_value="b" * 40):
+                    review.ensure_eligible("https://api.github.com/repos/a/b", "fake", 4, head, "1.02", "b" * 40)
         check(valid)
         for changed in ({"draft": True}, {"labels": []}, {"base": {"ref": "other"}},
                         {"head": {"sha": "b" * 40}}, {"state": "closed"}):
@@ -114,6 +116,26 @@ class ReleaseReviewTest(unittest.TestCase):
                 check({**valid, **changed})
         with self.assertRaises(RuntimeError):
             check(valid, "1.03")
+        with patch.object(review, "request", return_value={"tag_name": "1.02"}), \
+                patch.object(review, "remote_tag_commit", return_value="c" * 40):
+            with self.assertRaisesRegex(RuntimeError, "tag moved"):
+                review.ensure_eligible("https://api.github.com/repos/a/b", "fake", 4, head, "1.02", "b" * 40)
+
+    def test_expired_window_after_authorization_does_not_call_api(self):
+        Path("target").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir="target") as temp:
+            budget = review.Budget(str(Path(temp) / "usage.jsonl"), 4)
+            with patch.object(review, "off_peak", side_effect=[True, False]), patch.object(review, "request") as api:
+                with self.assertRaisesRegex(RuntimeError, "off-peak"):
+                    review.review_chunk("diff", 1, 1, "fake", budget, lambda: None)
+                api.assert_not_called()
+
+    def test_remote_annotated_tag_is_peeled_to_commit(self):
+        with patch.object(review, "request", side_effect=[
+            {"object": {"type": "tag", "sha": "a" * 40}},
+            {"object": {"type": "commit", "sha": "b" * 40}},
+        ]):
+            self.assertEqual("b" * 40, review.remote_tag_commit("https://api.github.com/repos/a/b", "fake", "v1"))
 
     def test_duplicate_review_does_not_call_model(self):
         head, base = "a" * 40, "b" * 40
@@ -132,6 +154,7 @@ class ReleaseReviewTest(unittest.TestCase):
                 patch.object(review, "off_peak", return_value=True), \
                 patch.object(review, "paginated", side_effect=pages), \
                 patch.object(review, "request", side_effect=api), \
+                patch.object(review, "remote_tag_commit", return_value=base), \
                 patch.object(review, "git", return_value=base), \
                 patch.object(review, "review_chunk") as model:
             review.main()
@@ -163,6 +186,7 @@ class ReleaseReviewTest(unittest.TestCase):
                 patch.object(review, "off_peak", return_value=True), \
                 patch.object(review, "paginated", side_effect=pages), \
                 patch.object(review, "request", side_effect=api), \
+                patch.object(review, "remote_tag_commit", return_value=base), \
                 patch.object(review, "git", side_effect=git), \
                 patch.object(review.subprocess, "run"), \
                 patch.object(review, "review_chunk", return_value="test finding"):
@@ -198,6 +222,7 @@ class ReleaseReviewTest(unittest.TestCase):
                 patch.object(review, "request", side_effect=api), \
                 patch.object(review, "git", side_effect=git), \
                 patch.object(review.subprocess, "run") as ancestor, \
+                patch.object(review, "remote_tag_commit", return_value=base), \
                 patch.object(review, "review_chunk", return_value="test finding") as model:
             review.main()
             self.assertEqual(2, model.call_count)

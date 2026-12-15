@@ -154,14 +154,29 @@ class Budget:
             raise RuntimeError("Reported usage exceeded the estimated US$5 budget; review stopped")
 
 
-def ensure_eligible(root, token, number, head, tag):
+def remote_tag_commit(root, token, tag):
+    ref = urllib.parse.quote(tag, safe="/")
+    obj = request(f"{root}/git/ref/tags/{ref}", token)["object"]
+    for _ in range(10):
+        if obj["type"] == "commit":
+            return obj["sha"]
+        if obj["type"] != "tag" or not re.fullmatch(r"[0-9a-f]{40}", obj["sha"]):
+            raise RuntimeError("Release tag does not resolve to a commit")
+        obj = request(f"{root}/git/tags/{obj['sha']}", token)["object"]
+    raise RuntimeError("Release tag nesting is too deep")
+
+
+def ensure_eligible(root, token, number, head, tag, base):
+    if request(f"{root}/releases/latest", token)["tag_name"] != tag:
+        raise RuntimeError("Latest release changed; review is no longer current")
+    if remote_tag_commit(root, token, tag) != base:
+        raise RuntimeError("Release tag moved; review is no longer current")
+    # Check the PR last, immediately before authorizing the outbound request.
     current = request(f"{root}/pulls/{number}", token)
     if (current["state"] != "open" or current["head"]["sha"] != head
             or current.get("draft") or current["base"]["ref"] != "main"
             or not any(label["name"] == LABEL for label in current["labels"])):
         raise RuntimeError("Release PR is no longer eligible for review")
-    if request(f"{root}/releases/latest", token)["tag_name"] != tag:
-        raise RuntimeError("Latest release changed; review is no longer current")
 
 
 def review_chunk(diff, index, total, api_key, budget, authorize, findings=None):
@@ -173,6 +188,8 @@ def review_chunk(diff, index, total, api_key, budget, authorize, findings=None):
     prompt = ("Integrate the individual findings below and review the entire release diff together for cross-file and cross-module regressions. Distinguish confirmed findings from uncertainty; do not omit substantive independent findings.\n\n<findings>\n" + "\n\n".join(findings) + "\n</findings>\n\n<diff>\n" + diff + "\n</diff>") if is_synthesis else f"This is part {index}/{total} of the release diff, grouped by whole files or whole diff hunks. Review this part; other parts will be integrated later. Binary changes may only appear as a notice.\n\n<diff>\n{diff}\n</diff>"
     messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
     authorize()
+    if not off_peak(dt.datetime.now(dt.timezone.utc)):
+        raise RuntimeError("Outside the configured off-peak window; review stopped")
     budget.admit(messages, 8192, stage)
     payload = {
         "model": "deepseek-v4-pro",
@@ -238,7 +255,7 @@ def main():
             parts = chunks(diff)
             if len(diff.encode("utf-8")) > MAX_SYNTHESIS_BYTES:
                 raise RuntimeError("Release diff exceeds cross-file synthesis limit; no review sent")
-            authorize = lambda: ensure_eligible(root, token, number, head, tag)
+            authorize = lambda: ensure_eligible(root, token, number, head, tag, base)
             authorize()
             checkpoint = request(f"{root}/issues/{number}/comments", token,
                                  {"body": f"{marker}\nDeepSeek 大版本審查進行中；若中斷，請查看 Actions 紀錄，避免自動重複扣費。"})

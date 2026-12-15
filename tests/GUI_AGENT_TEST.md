@@ -23,7 +23,13 @@ window capture, and approval.
 
 ## Prepare
 
-1. Run `./mvnw.cmd test` and `./mvnw.cmd -DskipTests package` from the repository root. Record
+1. Create the unique run directory first. In an isolated child shell, set
+   `JAVA_TOOL_OPTIONS` to include `-Donezip.settings.dir` and
+   `-Donezip.settings.legacy-dir`, both pointing to distinct directories inside
+   that run directory. Set these overrides before running Maven, so test JVMs
+   cannot migrate or modify the user's settings. Keep them for the GUI process;
+   restore the prior environment when the child shell exits.
+   Run `./mvnw.cmd test` and `./mvnw.cmd -DskipTests package` from the repository root. Record
    the result and identify the generated `target/onezip-*-all.jar`. If either
    command fails, report the failure; do not use an old build as the current one.
 2. Create a unique run directory beneath `target/gui-agent/`. Create an input
