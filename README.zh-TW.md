@@ -35,8 +35,9 @@ Windows 使用者下載 **x64 安裝包**或 **x64／x86 可攜 ZIP**。可攜�
 命令列使用 `OneZipCLI.exe`：
 
 ```powershell
-OneZipCLI.exe c backup.7z documents --threads 4
-OneZipCLI.exe x backup.7z -o restored
+# 請先進入解壓後的可攜版目錄
+.\OneZipCLI.exe c backup.7z documents --threads 4
+.\OneZipCLI.exe x backup.7z -o restored
 ```
 
 ## 從原始碼執行

@@ -39,8 +39,7 @@ semantics; they do not merge concurrently edited snapshots.
 
 If an existing file cannot be parsed/read, the app uses defaults and shows a
 warning in settings. It refuses to overwrite the damaged file. Back it up,
-repair it or move it aside, then restart. A failed save leaves the previous
-in-memory values and settings file intact.
+repair it or move it aside, then restart. A failed save leaves the previous in-memory values intact. If atomic replacement is unavailable, a failed non-atomic replacement does not guarantee that the settings file remains intact; inspect or restore it from a backup.
 
 On first use, absent settings are migrated from the former temporary-directory
 TXT files. Those originals are retained. `legacy.bootMode`, `legacy.bootTheme`,

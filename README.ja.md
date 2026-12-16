@@ -35,8 +35,9 @@ Windows 用 **x64 インストーラー**または **x64／x86 ポータブル Z
 コマンドラインでは `OneZipCLI.exe` を使用します：
 
 ```powershell
-OneZipCLI.exe c backup.7z documents --threads 4
-OneZipCLI.exe x backup.7z -o restored
+# 展開したポータブル版のディレクトリで実行
+.\OneZipCLI.exe c backup.7z documents --threads 4
+.\OneZipCLI.exe x backup.7z -o restored
 ```
 
 ## ソースから実行

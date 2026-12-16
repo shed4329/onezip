@@ -35,8 +35,9 @@ On Windows, download the **x64 installer** or **x64/x86 portable ZIP**. Portable
 For the command line, use `OneZipCLI.exe`:
 
 ```powershell
-OneZipCLI.exe c backup.7z documents --threads 4
-OneZipCLI.exe x backup.7z -o restored
+# Run from the extracted portable directory
+.\OneZipCLI.exe c backup.7z documents --threads 4
+.\OneZipCLI.exe x backup.7z -o restored
 ```
 
 ## Build from source

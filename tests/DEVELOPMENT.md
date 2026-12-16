@@ -47,7 +47,7 @@ as passing and does not prove that review occurred. Automatic approval is
 enabled; it requires the latest commit to be reviewed and applicable findings
 and checks to be resolved. A skipped review cannot be automatically approved.
 
-For a major release, add the `major-release-review` label to a non-draft PR.
+For a major release, add the `major-release-review` label to a non-draft PR targeting `main`.
 At 00:17 Asia/Taipei, GitHub Actions reviews the text changes from the latest
 published release tag to the PR head with DeepSeek and posts a comment on the
 PR. Binary contents are not reviewed. The workflow avoids reviewing the same
@@ -66,5 +66,15 @@ charges different or unknown. Usage records are uploaded as an Actions artifact.
 The price snapshot expires on 2027-01-15 and must then be checked and updated.
 Release publication and the presence of a completed review are not automatically
 enforced by this workflow.
+
+If a review fails or publication times out, inspect the PR checkpoint and the
+Actions logs and artifacts first. A complete report may already have been
+published; check the report's release tag and head before deciding to retry.
+Check DeepSeek billing as well: interrupted requests can have unknown charges,
+and a retry starts a new budget. Resolve the original cause and ensure no prior
+run is still active. Only when a retry is needed, edit the existing checkpoint
+comment to remove its first-line marker (retain the remaining text for audit).
+The next scheduled run can then retry if the PR, label and release are still
+eligible. Do not remove the marker from a valid completed review.
 
 See [releases](https://github.com/shed4329/onezip/releases) for packaged applications.

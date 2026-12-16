@@ -8,7 +8,7 @@
 - `SevenZWriter`：自行實作 7z signature/start header、pack/unpack/folder/files headers、UTF-16LE 名稱、empty-stream bitsets 與 CRC。相鄰非空檔案共享累計最多2 MiB的solid folder，保留逐檔substream大小／CRC及folder CRC；大於2 MiB的單檔使用獨立串流folder。
 - `Lzma2EncoderPool`、`ParallelLzma2OutputStream`：每archive有界worker queue，依序收集結果；大檔的工作片段保留前方最多2 MiB歷史，只重設模型，不逐段清除解碼字典。獨立solid folders亦可同時壓縮，worker工作區各自隔離。
 - `DeflateEncoder`、`DeflateHuffman`：自行實作 LZ77 hash-chain、32 KiB 跨區塊歷史、lazy parsing、canonical 動態／固定 Huffman 與 stored 成本選擇；輸出批次寫入，工作區重用，正常等級以環狀鏈保留匹配索引。
-- `DeflateOutputStream`、`ChunkedOutputStream`、`NioInputStream`／`NioOutputStream`：公開的 raw DEFLATE 串流 API、有界分塊結果及 blocking FileChannel adapter；ZIP 連續派工取代整批等待，中型檔不再作磁碟 spool。用法、資源所有權及 I/O 實驗限制見 [STREAM-IO.md](STREAM-IO.md)。
+- `DeflateOutputStream`、`ChunkedOutputStream`、`NioInputStream`／`NioOutputStream`：公開的 raw DEFLATE 串流 API、有界分塊結果及 blocking FileChannel adapter；ZIP 連續派工取代整批等待，中型檔不再作磁碟 spool。用法、資源所有權及 I/O 實驗限制見 [STREAM-IO.md](https://github.com/shed4329/onezip/blob/85c954ce87217ae909967b9b2ea5fab940b7ccdb/docs/STREAM-IO.md)。
 - `ZipWriter`、`Crc32`：自行實作 ZIP32 本地標頭、data descriptor、central directory、UTF-8 名稱及扁平 slicing-by-16 CRC32；以平衡 XOR 樹合併查表結果，保留增量與逐 byte 更新。
 - `ZipAesOutputStream`：自行實作 WinZip AE-2 salt/verifier/CTR/authentication 封裝；AES、PBKDF2、HMAC 使用 JDK JCE 密碼學原語。
 - `DeflateInputStream`：自行實作儲存／固定 Huffman／動態 Huffman 三種區塊、canonical code 建樹、9-bit 首層與長碼子表、code-length 重複碼、長度／距離解碼及 32 KiB 循環字典。以 16 KiB 批次讀入壓縮資料；stored 與匹配資料採批次複製，檢查環狀、重疊、截斷及預讀尾端資料。
@@ -21,7 +21,7 @@
 - `ArchiveEngine`：檔案樹、空資料夾、多來源、進度、取消、暫存輸出完成後發布、拒絕覆蓋既有壓縮包。
 - `ArchiveTask`、`ArchiveDialogs`：JavaFX 背景工作、等級、格式、ZIP 密碼、進度、取消及失敗狀態。
 
-**這是可互通格式的獨立實作，不是 ReferenceArchive 原始碼，也不是逐位元相同的克隆。** 根據逆向定位的編碼主迴圈與公開格式重建 token/state/range 邏輯；目前已加入有界成本動態規劃，具體範圍見[成本 parser 筆記](ARK-COST-PARSER.md)。
+**這是可互通格式的獨立實作，不是 ReferenceArchive 原始碼，也不是逐位元相同的克隆。** 根據逆向定位的編碼主迴圈與公開格式重建 token/state/range 邏輯；目前已加入有界成本動態規劃，具體範圍見[成本 parser 筆記](https://github.com/shed4329/onezip/blob/85c954ce87217ae909967b9b2ea5fab940b7ccdb/docs/ARK-COST-PARSER.md)。
 
 ## 實作取捨
 
@@ -29,7 +29,7 @@
 
 以輸入bytes數n分析，現有核心的匹配長度上限273、每位置候選數至多256（預設等級5為16／64）、DP展開位置256及有界尾端皆固定，不隨整檔大小增長；索引／range輸出按串流推進，因此固定參數下為O(n)的有界線性處理。這不代表常數小或已達相同實測速度。Ark已確認的parser也限制273-byte匹配及約2048節點工作區；其完整match-finder尚未逐分支還原，因此只能在固定搜尋預算的條件下作同階比較，不能宣稱已證明整個ReferenceArchive程式的最壞時間上界。檔案樹掃描、項目排序與metadata成本須另按項目數及名稱總長度分析。
 
-目前以HotSpot／C2執行。新一輪已在Ark指令中追出fast／normal選擇、成本工作區與回溯結構；[編碼決策學習筆記](ARK-DECISIONS.md)明確列出已觀察位址、人工映射與尚未移植的部分。Solid寫入採2 MiB有界分組，不在檔案邊界重設字典；這是配合現有encoder的政策，不代表Ark使用同樣分組或排序。本輪報告 (historical local evidence; not distributed)另驗證ReferenceArchive與OneZip的實際folder/substream結構及固定測資改善。
+目前以HotSpot／C2執行。新一輪已在Ark指令中追出fast／normal選擇、成本工作區與回溯結構；[編碼決策學習筆記](https://github.com/shed4329/onezip/blob/85c954ce87217ae909967b9b2ea5fab940b7ccdb/docs/ARK-DECISIONS.md)明確列出已觀察位址、人工映射與尚未移植的部分。Solid寫入採2 MiB有界分組，不在檔案邊界重設字典；這是配合現有encoder的政策，不代表Ark使用同樣分組或排序。本輪報告 (historical local evidence; not distributed)另驗證ReferenceArchive與OneZip的實際folder/substream結構及固定測資改善。
 
 LZMA 等級5–9使用有界成本 parser，等級1–4保留貪婪選擇，-1對應5；0只儲存。成本工作區每次展開最多256個位置，容許完整match／複合尾端越過該處，保存state、四個rep距離及前驅並回溯；包含literal、short-rep、兩位元組match及三種複合路徑。價格使用16單位／bit的整數量化、長度／距離快取；不模擬每條假想路徑的機率更新。此處仍為hash-chain matcher，未完整移植Ark的2048節點政策及全部刷新時機。
 
@@ -43,35 +43,33 @@ LZMA2的64 KiB上限是壓縮後payload，上限2 MiB則是還原大小，兩者
 
 目錄標頭至少1 KiB、非level0且壓縮後確實較小時，SevenZWriter以自製LZMA2寫入獨立encoded-header串流，減少大量UTF-16名稱與substream資訊的開銷。此門檻為本專案政策，未宣稱與Ark相同。
 
-後續[研究及原型實驗](LZMA-RESEARCH.md)比較搜尋預算、DP展開長度與nice提早停止。預設等級5對四位元組皆為ASCII的前綴採深度16，含高位元組或不足四位元組時保留原深度64；這是實測導出的保守預算政策，不是文字編碼識別器。保留nice32、256位置展開與自然尾端；等級6–7／8–9分別保留128／256深度。先檢查複合尾端是否匹配，再計算價格，省去無效選項的樹遍歷。目前實測 (historical local evidence; not distributed)列出完整包相對上一輪成本parser的增幅與速度，包含公開語料及額外中文／雙語輸入；不保證任意資料的包大小增幅上限，亦未宣稱已達先前80%速度目標。
+後續[研究及原型實驗](https://github.com/shed4329/onezip/blob/85c954ce87217ae909967b9b2ea5fab940b7ccdb/docs/LZMA-RESEARCH.md)比較搜尋預算、DP展開長度與nice提早停止。預設等級5對四位元組皆為ASCII的前綴採深度16，含高位元組或不足四位元組時保留原深度64；這是實測導出的保守預算政策，不是文字編碼識別器。保留nice32、256位置展開與自然尾端；等級6–7／8–9分別保留128／256深度。先檢查複合尾端是否匹配，再計算價格，省去無效選項的樹遍歷。目前實測 (historical local evidence; not distributed)列出完整包相對上一輪成本parser的增幅與速度，包含公開語料及額外中文／雙語輸入；不保證任意資料的包大小增幅上限，亦未宣稱已達先前80%速度目標。
 
-本輪進一步在DP內直接重用同position-state的長度價格列、相同distance-state的距離價格及複合路徑首token價格；21組raw向量維持與本輪前完全相同，並以單worker完整包驗證更多資料。多worker的模型重設則刻意改變部分輸出，另做大小與跨實作解碼驗證；[並行設計與限制](PARALLEL-SEVENZ.md)記錄取捨。
+本輪進一步在DP內直接重用同position-state的長度價格列、相同distance-state的距離價格及複合路徑首token價格；21組raw向量維持與本輪前完全相同，並以單worker完整包驗證更多資料。多worker的模型重設則刻意改變部分輸出，另做大小與跨實作解碼驗證；[並行設計與限制](https://github.com/shed4329/onezip/blob/85c954ce87217ae909967b9b2ea5fab940b7ccdb/docs/PARALLEL-SEVENZ.md)記錄取捨。
 
 預熱速度目標及量測邊界見7z專項報告 (historical local evidence; not distributed)。其中80%定義為`ReferenceArchive預設CLI耗時 / Java預熱完整壓縮API耗時 >= 0.8`，Java耗時包含I/O、不含JVM啟動；原生CLI包含啟動／日誌。資料集達標不代表所有檔案或同等ReferenceArchive壓縮率下達標。
 
-DEFLATE 每區塊最多 65535 bytes，保留前區塊最後 32 KiB 字典。先產生 token 與頻率，再比較動態 Huffman（含碼表 header）、固定 Huffman 與 stored 的實際 bit 成本。等級 5–9 使用有界一步 lazy parsing。自行建立 Huffman 樹與 canonical codes；極端直方圖超過格式碼長限制時，以頻率縮放重建合法樹，尚非最佳 length-limited 演算法。大於等於 4 MiB 的單檔可分約 1 MiB 工作，附帶 32 KiB 已有歷史，透過非最終區塊與空 stored 對齊後依序合併為標準 DEFLATE 串流；詳見 [ZIP 優化設計](ZIP-OPTIMIZATION.md)。
+DEFLATE 每區塊最多 65535 bytes，保留前區塊最後 32 KiB 字典。先產生 token 與頻率，再比較動態 Huffman（含碼表 header）、固定 Huffman 與 stored 的實際 bit 成本。等級 5–9 使用有界一步 lazy parsing。自行建立 Huffman 樹與 canonical codes；極端直方圖超過格式碼長限制時，以頻率縮放重建合法樹，尚非最佳 length-limited 演算法。大於等於 4 MiB 的單檔可分約 1 MiB 工作，附帶 32 KiB 已有歷史，透過非最終區塊與空 stored 對齊後依序合併為標準 DEFLATE 串流；詳見 [ZIP 優化設計](https://github.com/shed4329/onezip/blob/85c954ce87217ae909967b9b2ea5fab940b7ccdb/docs/ZIP-OPTIMIZATION.md)。
 
 解壓的大小、CRC、MAC及尾端驗證保留。沒有CRC欄位的中介串流不再計算未使用的CRC；提供CRC時仍完整驗證。目錄預檢只重用唯讀掃描結果，實際建立／寫入前仍重新檢查完整父目錄鏈，並以NOFOLLOW取得屬性；測試涵蓋預檢後父目錄變成普通檔案的情況。
 
 ## 支援界線
 
-- 壓縮：ZIP / 7z、檔案和多個資料夾、中文名稱、空資料夾與空檔案、0–9等級。
-- 密碼壓縮：ZIP AES-256；7z **加密寫入**尚未實作，GUI會停用該選項，API會明確拒絕。密碼解壓：ZIP ZipCrypto／WinZip AES、7z AES；錯誤密碼或完整性驗證失敗會移除本次新建輸出。
+- 壓縮：ZIP / 7z / TAR / GZIP / LZ4 / XZ / BZIP2 及支援的 TAR 組合、檔案和多個資料夾、中文名稱、空資料夾與空檔案、0–9等級。
+- 密碼壓縮：ZIP AES-256；7z **加密寫入**尚未實作，GUI會停用該選項，API會明確拒絕。密碼解壓：ZIP ZipCrypto／WinZip AES、7z AES；錯誤密碼或完整性驗證失敗時會盡力移除本次新建輸出；清理失敗時請檢查殘留檔案。
 - ZIP 寫入為 ZIP32：單一大小及整體偏移小於 `0xffffffff`、最多65534個項目；未提供 ZIP64。
 - 寫入器目前不保留來源時間戳、Unix權限或符號連結；壓縮輸入中的連結會明確拒絕。
 - ZIP64 **讀取**已實作；不支援分卷或自解壓包。ZIP 解壓僅支援 STORE 與 DEFLATE，尚無 Deflate64、ZIP-LZMA、BZip2、Zstandard 等其他方法。
 - 7z 支援 solid 及壓縮／加密 header。尚不支援 BCJ2 多串流、ARM/ARM64 等其他 BCJ、PPMd、BZip2 或任意多輸入／輸出 coder graph；不會回退第三方引擎。不支援外部屬性串流及 anti-item。
 - 解析 header 上限 64 MiB、項目上限 1,000,000、LZMA 字典上限 256 MiB；7z AES 一般 KDF 上限為 2^24 次，另支援特殊 power=63 的直接 key 模式。超限會明確拒絕。解碼串流不會把整個檔案或 solid folder 載入記憶體。
-- RAR／RAR5 解壓已以純 Java 接入，支援 LZ、RAR4 PPMd、solid、標準篩選器與資料／標頭加密；分卷等限制見 [RAR.md](RAR.md)。不提供 RAR 建立與舊版「透過原生引擎編輯7z」功能。舊 JNI／壓縮庫原型原始碼保留在倉庫供對照，但 Maven 明確排除，發行 JAR 不包含它們或第三方壓縮庫。
+- RAR／RAR5 解壓已以純 Java 接入，支援 LZ、RAR4 PPMd、solid、標準篩選器與資料／標頭加密；分卷等限制見 [RAR.md](https://github.com/shed4329/onezip/blob/85c954ce87217ae909967b9b2ea5fab940b7ccdb/docs/RAR.md)。不提供 RAR 建立與舊版「透過原生引擎編輯7z」功能。舊 JNI／壓縮庫原型原始碼保留在倉庫供對照，但 Maven 明確排除，發行 JAR 不包含它們或第三方壓縮庫。
 - JavaFX 使用自己的平台視窗元件；「無原生壓縮橋接」是對壓縮引擎的限制，不代表整個 JavaFX/JDK 執行環境不使用作業系統原生程式碼。
 
 ## 驗證
 
 ```powershell
 .\mvnw.cmd test
-.\mvnw.cmd -Dtest=GuiSmokeTest test
 .\mvnw.cmd package
-python scripts/verify-java-encoders.py target/onezip-1.02-all.jar
 ```
 
 單元測試雙向交叉驗證：新編碼器輸出交由 XZ、JDK ZIP、Zip4j、Commons Compress 讀取；新解碼器輸入由上述獨立編碼器或 ReferenceArchive 產生。涵蓋各等級、三種 DEFLATE 區塊、LZMA 屬性組合、LZMA1 有／無結束碼、LZMA2 raw/continuation、字典繞回、BCJ 遮罩與邊界、ZIP64、solid／encoded header、中文、空項目、ZIP/7z 加密、錯誤密碼、HMAC/CRC 損壞、截斷、取消、路徑越界與拒絕覆蓋。
@@ -80,7 +78,7 @@ python scripts/verify-java-encoders.py target/onezip-1.02-all.jar
 
 GUI smoke test會開啟原有主視窗，按「全部压缩」，在新對話框選7z，等待背景作業完成；再經 GUI 進度視窗與 `ArchiveTask` 執行自行實作的解壓，核對還原內容。截圖保存於 `target/gui-smoke`。桌面測試須在有顯示環境時明確執行。
 
-`verify-java-encoders.py` 是靜態約束檢查，不是一般用途安全審計。大型檔案、效能、所有異常格式或所有OS的完整驗收仍需更多測試。
+大型檔案、效能、所有異常格式或所有OS的完整驗收仍需更多測試。
 
 ## 參考規格
 

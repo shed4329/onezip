@@ -35,8 +35,9 @@ Windows 用户下载 **x64 安装包**或 **x64／x86 便携 ZIP**。便携版�
 命令行使用 `OneZipCLI.exe`：
 
 ```powershell
-OneZipCLI.exe c backup.7z documents --threads 4
-OneZipCLI.exe x backup.7z -o restored
+# 请先进入解压后的便携版目录
+.\OneZipCLI.exe c backup.7z documents --threads 4
+.\OneZipCLI.exe x backup.7z -o restored
 ```
 
 ## 从源码运行
