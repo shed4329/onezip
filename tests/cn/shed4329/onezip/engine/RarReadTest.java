@@ -57,9 +57,15 @@ class RarReadTest {
         for(String name:new String[]{"test_read_format_rar5_multiple_files.rar","test_read_format_rar5_multiple_files_solid.rar","junrar-solid-rar4-solid.rar","test_read_format_rar_filter.rar"}){
             Set<String> threads=new HashSet<>();Path out=temp.resolve(name);engine.extract(FIX.resolve(name),out,null,null,(d,t,n)->threads.add(Thread.currentThread().getName()),4);
             Map<String,String> actual=new TreeMap<>();try(var paths=Files.walk(out)){for(Path p:paths.filter(Files::isRegularFile).toList())actual.put(out.relativize(p).toString().replace('\\','/'),sha(Files.readAllBytes(p)));}assertEquals(oracle.get(name),actual);
-            if(name.equals("test_read_format_rar5_multiple_files.rar"))assertTrue(threads.stream().filter(t->t.startsWith("onezip-extract-")).count()>1);
+            // Tiny groups may all finish on one worker before the others are scheduled.
+            if(name.equals("test_read_format_rar5_multiple_files.rar"))assertTrue(threads.stream().anyMatch(t->t.startsWith("onezip-extract-")));
             engine.test(FIX.resolve(name),null,null,null);assertFalse(engine.list(FIX.resolve(name),null,null).isEmpty());
         }
+    }
+    @Test void workerPoolCanExecuteMultipleJobsConcurrently()throws Exception{
+        var ready=new java.util.concurrent.CountDownLatch(4);var threads=java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+        ArchiveWorkers.run(4,4,"onezip-extract-",index->{threads.add(Thread.currentThread().getName());ready.countDown();try{if(!ready.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new IOException("Workers did not overlap");}catch(InterruptedException ex){Thread.currentThread().interrupt();throw new IOException(ex);}});
+        assertEquals(4,threads.size());
     }
     @Test void blake2spMatchesPythonHashlibVectorsAcrossStripingBoundaries()throws Exception{
         for(String line:Files.readAllLines(FIX.resolve("blake2sp.tsv"))){String[] p=line.split("\t");int size=Integer.parseInt(p[0]);byte[] data=new byte[size];for(int i=0;i<size;i++)data[i]=(byte)(i%251);

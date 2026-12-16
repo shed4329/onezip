@@ -29,7 +29,8 @@ class TarGzipTest {
         ByteArrayOutputStream b=new ByteArrayOutputStream();try(var out=new TarArchiveOutputStream(b,"UTF-8")){out.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX);TarArchiveEntry e=new TarArchiveEntry(name,(byte)type);if(type=='0')e.setSize(data.length);if(type=='2')e.setLinkName("../outside");out.putArchiveEntry(e);if(type=='0')out.write(data);out.closeArchiveEntry();}return b.toByteArray();
     }
     @Test void ownArchivesInteroperateWithIndependentReadersAtAllLevelsAndWorkerSettings()throws Exception{
-        Path folder=Files.createDirectory(temp.resolve("資料"));Files.createDirectory(folder.resolve("empty"));Files.write(folder.resolve("empty.txt"),new byte[0]);byte[] data=payload();String longName="長檔名".repeat(40)+".bin";Files.write(folder.resolve(longName),data);
+        // Exceeds TAR's 100-byte name field, but remains below common 255-byte component limits.
+        Path folder=Files.createDirectory(temp.resolve("資料"));Files.createDirectory(folder.resolve("empty"));Files.write(folder.resolve("empty.txt"),new byte[0]);byte[] data=payload();String longName="長檔名".repeat(22)+".bin";Files.write(folder.resolve(longName),data);
         for(var format:List.of(ArchiveEngine.Format.TAR,ArchiveEngine.Format.TAR_GZIP))for(int threads:List.of(1,4)){
             Path archive=temp.resolve(format+"-"+threads+(format==ArchiveEngine.Format.TAR?".tar":".tgz"));engine.compress(List.of(folder),archive,format,5,null,null,null,threads);
             Set<String> names=new HashSet<>();try(InputStream raw=Files.newInputStream(archive);InputStream body=format==ArchiveEngine.Format.TAR_GZIP?new GZIPInputStream(raw):raw;TarArchiveInputStream in=new TarArchiveInputStream(body,"UTF-8")){

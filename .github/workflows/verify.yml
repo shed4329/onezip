@@ -1,0 +1,54 @@
+name: Fresh environment verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Java 21 / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Test release review scheduling logic
+        run: python -m unittest discover -s .github/scripts -p test_release_review.py -v
+      - name: Build and test with a fresh dependency repository
+        shell: pwsh
+        run: |
+          $wrapper = if ($IsWindows) { './mvnw.cmd' } else { './mvnw' }
+          & $wrapper --batch-mode --no-transfer-progress "-Dmaven.repo.local=$env:RUNNER_TEMP/onezip-m2" clean verify
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check packaged CLI entry point
+        shell: pwsh
+        run: |
+          $jars = @(Get-ChildItem target/*-all.jar)
+          if ($jars.Count -ne 1) { throw "Expected one packaged application JAR; found $($jars.Count)" }
+          java -cp $jars[0].FullName cn.shed4329.onezip.CliLauncher --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: junit-reports-${{ matrix.os }}
+          path: target/surefire-reports/
+          if-no-files-found: ignore
+          retention-days: 14

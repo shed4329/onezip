@@ -7,6 +7,7 @@
 @SuppressWarnings("module") // Preserve the user-selected cn.shed4329.onezip namespace.
 module cn.shed4329.onezip {
     requires java.desktop;
+    requires com.sun.jna;
     requires javafx.controls;
     requires javafx.fxml;
     requires org.jfxtras.styles.jmetro;

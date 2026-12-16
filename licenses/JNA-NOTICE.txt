@@ -1,0 +1,6 @@
+Java Native Access (JNA) 5.17.0
+https://github.com/java-native-access/jna
+
+JNA is available under the Apache License 2.0 or LGPL 2.1 or later.
+OneZip uses it under the Apache License 2.0; a copy is in the repository's
+root LICENSE file. JNA's original license notice is included in its JAR.

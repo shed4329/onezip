@@ -12,3 +12,14 @@ __pycache__/
 /benchmarks/
 /legacy/
 /run-graal.ps1
+
+# Local-only project materials
+/docs/
+/scripts/
+/README.original.local.md
+/README.ja.md
+/README.zh-CN.md
+/README.zh-TW.md
+/onezip.cmd
+/run-onezip.cmd
+/.onezip-remote-inspect/

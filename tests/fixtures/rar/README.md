@@ -42,10 +42,10 @@ SHA comparison is streamed to avoid retaining that file in the Java heap.
 
 Five `crypto-test-*.rar` fixtures only replace the encryption wrapper of existing
 compressed streams; no RAR compression algorithm is implemented. The test-only assembler
-`scripts/make-rar-crypto-fixtures.py` uses Python hashlib and PyCryptodome AES; these are
-not runtime dependencies. For faster long-password fixture assembly it optionally calls
-the test-only `benchmarks/RarFixtureKeys.java` via RAR_FIXTURE_JAVA_CP. The long-password
-fixture was assembled with that option, then independently accepted and decoded by
+`tests/fixtures/rar/make-rar-crypto-fixtures.py` uses Python hashlib and PyCryptodome AES; these are
+not runtime dependencies. The generator runs independently without the optional
+`RAR_FIXTURE_JAVA_CP` acceleration; long-password assembly may be slow. The published
+long-password fixture was assembled with a separate test-only helper and then independently accepted and decoded by
 ReferenceArchive. All five generated archives' decoded hashes also match their original,
 unencrypted parent archives. Parentage and SHA-256 are recorded in manifest.json.
 
