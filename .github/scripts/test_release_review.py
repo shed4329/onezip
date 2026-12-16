@@ -25,6 +25,12 @@ class ReleaseReviewTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             review.chunks("diff --git a/a b/a\n@@ -1 +1 @@\n" + "x" * (review.CHUNK_SIZE + 1))
 
+    def test_report_size_boundary_counts_utf8_bytes(self):
+        review.check_report_size("a" * 65536)
+        review.check_report_size("中" * 21845 + "a")
+        with self.assertRaises(RuntimeError):
+            review.check_report_size("中" * 21846)
+
     def test_file_groups_do_not_split_hunks(self):
         header = "diff --git a/a b/a\n--- a/a\n+++ b/a\n"
         hunk1 = "@@ -1 +1 @@\n" + "+a\n" * 8000
@@ -197,7 +203,8 @@ class ReleaseReviewTest(unittest.TestCase):
         head, base = "a" * 40, "b" * 40
         pr = {"number": 4, "head": {"sha": head}, "base": {"ref": "main"}, "draft": False,
               "labels": [{"name": review.LABEL}]}
-        diff = "diff --git a/a b/a\n+change\n"
+        diff = ("diff --git a/a b/a\n@@ -1 +1 @@\n" + "+a\n" * 8000
+                + "diff --git a/b b/b\n@@ -1 +1 @@\n" + "+b\n" * 8000)
         published = []
         def pages(url, token):
             return iter([pr] if "/pulls?" in url else [])
@@ -225,13 +232,43 @@ class ReleaseReviewTest(unittest.TestCase):
                 patch.object(review, "remote_tag_commit", return_value=base), \
                 patch.object(review, "review_chunk", return_value="test finding") as model:
             review.main()
-            self.assertEqual(2, model.call_count)
-            self.assertEqual(diff, model.call_args_list[0].args[0])
-            self.assertEqual(["test finding"], model.call_args_list[1].kwargs["findings"])
+            self.assertEqual(3, model.call_count)
+            self.assertEqual(diff, model.call_args_list[-1].args[0])
+            self.assertEqual(["test finding", "test finding"], model.call_args_list[-1].kwargs["findings"])
             ancestor.assert_called_once()
             self.assertEqual(1, len(published))
             self.assertIn(f"{base}:{hashlib.sha256(b'1.02').hexdigest()}:{head}", published[0])
             self.assertIn("test finding", published[0])
+
+    def test_publish_timeout_does_not_overwrite_a_possibly_completed_report(self):
+        head, base = "a" * 40, "b" * 40
+        pr = {"number": 4, "state": "open", "head": {"sha": head},
+              "base": {"ref": "main"}, "draft": False, "labels": [{"name": review.LABEL}]}
+        updates = []
+        def api(url, token, payload=None, method=None):
+            if url.endswith("/releases/latest"): return {"tag_name": "1.02"}
+            if url.endswith("/pulls/4"): return pr
+            if url.endswith("/issues/4/comments"): return {"id": 10}
+            if method == "PATCH":
+                updates.append(payload["body"])
+                raise TimeoutError("response lost")
+            self.fail("Unexpected endpoint")
+        def git(*args):
+            if args[0] == "fetch": return ""
+            if args[0] == "rev-parse": return head if args[-1] == "FETCH_HEAD" else base
+            return "diff --git a/a b/a\n+change\n"
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "shed4329/onezip", "GITHUB_TOKEN": "test", "DEEPSEEK_API_KEY": "test"}), \
+                patch.object(review, "off_peak", return_value=True), \
+                patch.object(review, "paginated", side_effect=lambda url, token: iter([pr] if "/pulls?" in url else [])), \
+                patch.object(review, "request", side_effect=api), \
+                patch.object(review, "git", side_effect=git), \
+                patch.object(review.subprocess, "run"), \
+                patch.object(review, "remote_tag_commit", return_value=base), \
+                patch.object(review, "review_chunk", return_value="finding"):
+            with self.assertRaisesRegex(RuntimeError, "At least one"):
+                review.main()
+        self.assertEqual(1, len(updates))
+        self.assertIn("DeepSeek 大版本審查", updates[0])
 
 
 if __name__ == "__main__":

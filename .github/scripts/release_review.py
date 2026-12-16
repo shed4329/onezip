@@ -19,7 +19,7 @@ API = "https://api.github.com"
 LABEL = "major-release-review"
 CHUNK_SIZE = 40000
 MAX_CHUNKS = 40
-MAX_REPORT = 60000
+MAX_REPORT = 65536
 MAX_SYNTHESIS_BYTES = 750000
 REVIEW_BUDGET_USD = Decimal("5")
 # DeepSeek V4 Pro prices checked 2026-12-15; admission uses the higher peak rates.
@@ -66,6 +66,11 @@ def git(*args):
 def off_peak(now):
     # UTC 16:00–21:59 is 00:00–05:59 the next day in Asia/Taipei.
     return 16 <= now.astimezone(dt.timezone.utc).hour < 22
+
+
+def check_report_size(body):
+    if len(body.encode("utf-8")) > MAX_REPORT:
+        raise RuntimeError("Review exceeds GitHub comment limit; full report is in the Actions artifact")
 
 
 def review_marker(base, tag, head):
@@ -167,6 +172,8 @@ def remote_tag_commit(root, token, tag):
 
 
 def ensure_eligible(root, token, number, head, tag, base):
+    # GitHub does not provide an atomic snapshot across releases, tags and PRs.
+    # These checks reduce staleness but cannot prevent changes after a read.
     if request(f"{root}/releases/latest", token)["tag_name"] != tag:
         raise RuntimeError("Latest release changed; review is no longer current")
     if remote_tag_commit(root, token, tag) != base:
@@ -232,6 +239,7 @@ def main():
     failed = False
     for pr in prs:
         checkpoint_id = None
+        publication_attempted = False
         budget = None
         marker = ""
         try:
@@ -275,19 +283,23 @@ def main():
             body = (f"{marker}\n## DeepSeek 大版本審查\n\n"
                     f"範圍：正式 Release `{tag}` (`{base[:12]}`) 到 PR `{head[:12]}`；"
                     f"共 {len(parts)} 組檔案／完整 diff hunk，並進行跨檔綜合；二進位內容不在文字 diff 中。\n\n"
+                    "發版及 PR 狀態分別查詢，並非原子快照；使用結果前請確認上述基準和提交仍然適用。\n\n"
                     f"估算費用 US${budget.spent:.6f}（快取命中 {budget.totals['hit']}、未命中 {budget.totals['miss']}、輸出 {budget.totals['output']} tokens）；費率快照 2026-12-15，實際費用以 DeepSeek 為準。\n\n"
                     f"### 跨檔綜合\n\n{synthesis}\n\n"
                     + "\n\n".join(f"### 第 {i} 組\n\n{result}" for i, result in enumerate(findings, 1)))
             os.makedirs("target/release-review", exist_ok=True)
             with open(f"target/release-review/pr-{number}-{head[:12]}.md", "w", encoding="utf-8") as report:
                 report.write(body)
-            if len(body.encode("utf-8")) > MAX_REPORT:
-                raise RuntimeError("Review exceeds GitHub comment limit; full report is in the Actions artifact")
+            check_report_size(body)
+            # A timeout does not establish whether GitHub applied the update.
+            publication_attempted = True
             request(f"{root}/issues/comments/{checkpoint_id}", token, {"body": body}, method="PATCH")
             print(f"PR #{number}: review posted for {head}")
         except (RuntimeError, OSError, KeyError, ValueError, subprocess.CalledProcessError) as exc:
             print(f"PR #{pr.get('number', '?')}: {exc}", file=sys.stderr)
-            if checkpoint_id is not None:
+            if publication_attempted:
+                print("Report publication outcome unknown; inspect the PR and Actions artifact manually", file=sys.stderr)
+            elif checkpoint_id is not None:
                 try:
                     estimate = str(budget.spent) if budget else "unknown"
                     request(f"{root}/issues/comments/{checkpoint_id}", token,
