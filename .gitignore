@@ -14,12 +14,15 @@ __pycache__/
 /run-graal.ps1
 
 # Local-only project materials
-/docs/
+/docs/*
+!/docs/screenshots/
+!/docs/CLI.md
+!/docs/SETTINGS.md
+!/docs/JAVA-ENGINE.md
+!/docs/DEVELOPMENT.md
+!/docs/THIRD-PARTY.md
 /scripts/
 /README.original.local.md
-/README.ja.md
-/README.zh-CN.md
-/README.zh-TW.md
 /onezip.cmd
 /run-onezip.cmd
 /.onezip-remote-inspect/
