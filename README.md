@@ -1,70 +1,58 @@
 # OneZip
 
-A Java 21 file archiver with a JavaFX interface and command-line support.
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md)
 
-## Build and test
+A lightweight file archiver with a JavaFX Fluent interface, powered by Java 21.
 
-Install JDK 21, then run the Maven Wrapper (on Windows use `mvnw.cmd`):
+Thanks to vibe coding, an old application gets a second life.
 
-```sh
-./mvnw test
-./mvnw verify
-```
+[**Download the latest release →**](https://github.com/shed4329/onezip/releases/latest)
 
-The Maven configuration uses `src/` for application code and resources and `tests/` for tests and their fixtures. Third-party notices are in `licenses/` and alongside the relevant code and fixtures.
+![OneZip browsing a sample archive](docs/screenshots/extract.png)
 
-### Local tests (Windows PowerShell)
+<details>
+<summary>Home and compression screens</summary>
 
-Run the normal local suite from any directory:
+![Home](docs/screenshots/home.png)
+![Create an archive](docs/screenshots/compress.png)
+
+</details>
+
+## Features
+
+- Double-click text/image entries, configure TAR extraction layers, and choose legacy ZIP filename encodings.
+- Create and extract ZIP, 7z, TAR, GZIP, LZ4, XZ, BZIP2, and TAR combinations.
+- Open and extract RAR4/RAR5 archives.
+- Add, replace, and delete files in ZIP32 archives; create AES-256 encrypted ZIPs.
+- Multithreading, compression levels, live speed and progress, and cancellation.
+- Four interface languages, light/dark themes, accent colors, and customizable image backgrounds.
+- One application for GUI and CLI, with independently implemented Java compression codecs.
+
+## Get started
+
+On Windows, download the **x64 installer** or **x64/x86 portable ZIP**. Portable packages include Java: extract the whole folder and run `OneZip.exe`.
+
+For the command line, use `OneZipCLI.exe`:
 
 ```powershell
-& 'path/to/OneZip/tests/run-local.ps1'
+# Run from the extracted portable directory
+.\OneZipCLI.exe c backup.7z documents --threads 4
+.\OneZipCLI.exe x backup.7z -o restored
 ```
 
-From the project root, `./tests/run-local.ps1` is enough. The script invokes the same Maven Wrapper and test suite as CI and returns a nonzero exit code on failure. Reports are written to `target/surefire-reports/`.
+## Build from source
 
-For a shorter feedback loop, select a test class or method with Maven Surefire syntax:
+With JDK 21 installed:
 
 ```powershell
-./tests/run-local.ps1 -Test ArchiveEngineTest
-./tests/run-local.ps1 -Test 'ArchiveEngineTest#methodName'
-./tests/run-local.ps1 -Clean
-./tests/run-local.ps1 -Offline
+.\mvnw.cmd test package
+.\mvnw.cmd javafx:run
 ```
 
-`-Clean` removes previous Maven build outputs before the suite; `-Offline` requires Maven and all needed dependencies to be cached. The flags can be combined with `-Test`. GUI smoke tests are excluded by the existing Maven configuration and are not covered by this command. GitHub Actions runs the same Maven tests on fresh Windows and Linux runners, then verifies the packaged CLI.
+[CLI guide](docs/CLI.md) · [Settings](docs/SETTINGS.md) · [Supported formats and limits](docs/JAVA-ENGINE.md) · [Development](docs/DEVELOPMENT.md)
 
-For local desktop acceptance by a human or a GUI-capable agent, see [the GUI agent test specification](tests/GUI_AGENT_TEST.md). It uses isolated fixtures and settings and requires actual interaction with the application.
+For local tests, CI, and review workflows, see [testing and review](tests/DEVELOPMENT.md).
 
-### Pull request and release reviews
+## License
 
-Commits run CI but do not automatically request a CodeRabbit review. Before
-merging a PR, request a review on its current head by commenting
-`@coderabbitai review` (or `@coderabbitai full review`). If the PR changes after
-the review, request another review before merging. Check that CodeRabbit
-actually reviewed the current commit: a skipped or rate-limited check can count
-as passing and does not prove that review occurred. Automatic approval is
-enabled; it requires the latest commit to be reviewed and applicable findings
-and checks to be resolved. A skipped review cannot be automatically approved.
-
-For a major release, add the `major-release-review` label to a non-draft PR.
-At 00:17 Asia/Taipei, GitHub Actions reviews the text changes from the latest
-published release tag to the PR head with DeepSeek and posts a comment on the
-PR. Binary contents are not reviewed. The workflow avoids reviewing the same
-tag and head twice; interrupted or failed reviews also need manual intervention
-before retrying to avoid duplicate charges. A new commit requires another review. The scheduled
-workflow runs only after it is merged to the default branch, requires the
-`DEEPSEEK_API_KEY` GitHub Actions secret, and may be delayed by GitHub. Failed,
-oversized or stale reviews must be resolved before release. Reviews consume API
-credits and send the release diff to DeepSeek. It groups changes by file and
-whole diff hunk, then submits the full diff and findings for cross-file
-synthesis; oversized diffs stop rather than being silently truncated. Per-review
-estimated spending is limited to US$5 by conservative pre-request admission and
-reported token usage. The estimate is not a provider-enforced hard cap: token
-estimates, price changes, and failed or interrupted requests can make actual
-charges different or unknown. Usage records are uploaded as an Actions artifact.
-The price snapshot expires on 2027-01-15 and must then be checked and updated.
-Release publication and the presence of a completed review are not automatically
-enforced by this workflow.
-
-See [releases](https://github.com/shed4329/onezip/releases) for packaged applications.
+[Apache-2.0](LICENSE). See [third-party notices](docs/THIRD-PARTY.md) for dependency, icon, and runtime licenses.
