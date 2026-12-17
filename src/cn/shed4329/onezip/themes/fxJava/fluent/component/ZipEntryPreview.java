@@ -234,6 +234,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                         e.consume();
                     }
                 });
+        table.setOnDragDetected(this::dragOut);
         name.setPrefWidth(260);
         table.setColumnResizePolicy(TableView.UNCONSTRAINED_RESIZE_POLICY);
         table.setPlaceholder(placeholder);
@@ -541,6 +542,57 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         back.setDisable(true);
         forward.setDisable(true);
         up.setDisable(true);
+    }
+
+    private static final long DRAG_LIMIT = 64L * 1024 * 1024;
+    private static final int DRAG_FILES = 50;
+
+    /**
+     * Dragging selected files out of the table: each is exported verified into a private temporary
+     * directory first (the drag needs real files at its start), then handed to the drop target.
+     */
+    private void dragOut(javafx.scene.input.MouseEvent event) {
+        if (selected == null || directory == null || !event.isPrimaryButtonDown()) return;
+        List<ArchiveEngine.ArchiveItem> items = selectedItems();
+        if (items.isEmpty()) return;
+        long total = 0;
+        for (ArchiveEngine.ArchiveItem item : items) {
+            total += Math.max(0, item.size());
+            if (item.directory() || items.size() > DRAG_FILES || total > DRAG_LIMIT) {
+                status.setText(t("archive.dragUnsupported"));
+                event.consume();
+                return;
+            }
+        }
+        try {
+            java.nio.file.Path root = java.nio.file.Files.createTempDirectory("onezip-drag-");
+            root.toFile().deleteOnExit(); // JVM deletes in reverse order: files, folders, root
+            List<java.io.File> files = new ArrayList<>();
+            for (ArchiveEngine.ArchiveItem item : items) {
+                java.nio.file.Path folder = root.resolve(Integer.toString(files.size()));
+                java.nio.file.Path file =
+                        cn.shed4329.onezip.engine.ArchiveEntryExport.export(
+                                selected,
+                                item,
+                                folder,
+                                activeCharset,
+                                sessionPassword,
+                                null,
+                                DRAG_LIMIT);
+                folder.toFile().deleteOnExit();
+                file.toFile().deleteOnExit();
+                files.add(file.toFile());
+            }
+            javafx.scene.input.Dragboard board =
+                    table.startDragAndDrop(javafx.scene.input.TransferMode.COPY);
+            javafx.scene.input.ClipboardContent content =
+                    new javafx.scene.input.ClipboardContent();
+            content.putFiles(files);
+            board.setContent(content);
+        } catch (java.io.IOException failure) {
+            status.setText(t("document.failed") + Objects.toString(failure.getMessage(), ""));
+        }
+        event.consume();
     }
 
     private void open(ArchiveEngine.ArchiveItem item) {
