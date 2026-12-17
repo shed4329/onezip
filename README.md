@@ -20,7 +20,7 @@ Thanks to vibe coding, an old application gets a second life.
 
 ## Features
 
-- Double-click text/image entries, configure TAR extraction layers, and choose legacy ZIP filename encodings.
+- Double-click entries to open them with the default application (executables and scripts are blocked), configure TAR extraction layers, and choose legacy ZIP filename encodings.
 - Create and extract ZIP, 7z, TAR, GZIP, LZ4, XZ, BZIP2, and TAR combinations.
 - Open and extract RAR4/RAR5 archives.
 - Add, replace, and delete files in ZIP32 archives; create AES-256 encrypted ZIPs.

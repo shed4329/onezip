@@ -17,9 +17,9 @@ class FileManagerTest {
     }
 
     @Test void quickOpenAcceptsDocumentsButDoesNotLaunchExecutableNames() {
-        for (String name : List.of("notes.TXT", "image.JpG", "folder/readme.md", "image.webp"))
+        for (String name : List.of("notes.TXT", "image.JpG", "folder/readme.md", "image.webp", "doc.pdf", "sheet.xlsx", "a.zip", "song.mp3"))
             assertTrue(ArchiveDocumentOpener.supported(name));
-        for (String name : List.of("photo.jpg.exe", "run.bat", "launch.lnk", "script.ps1", "archive.zip"))
+        for (String name : List.of("photo.jpg.exe", "run.bat", "run.bat. ", "launch.lnk", "script.ps1", "noext", "dir/.hidden", "x."))
             assertFalse(ArchiveDocumentOpener.supported(name));
     }
 }
