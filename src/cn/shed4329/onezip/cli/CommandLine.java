@@ -99,7 +99,9 @@ public final class CommandLine {
                                         password,
                                         cancelled::get,
                                         progress,
-                                        options.threads);
+                                        options.threads,
+                                        "",
+                                        options.volumeSize);
                         if (!options.quiet) out.println("Created: " + escaped(result.toString()));
                     }
                     case "extract" -> {
@@ -234,6 +236,7 @@ public final class CommandLine {
                         case "-f", "-fmt", "--format" -> "format";
                         case "-l", "--level" -> "level";
                         case "-t", "--threads" -> "threads";
+                        case "-v", "--volume-size" -> "volume-size";
                         case "--encoding" -> "encoding";
                         case "-p", "--password" -> "password";
                         case "--password-env" -> "password-env";
@@ -282,6 +285,7 @@ public final class CommandLine {
                     }
                     if (o.threads < 0 || o.threads > 64) throw new Usage("執行緒數應為0–64。");
                 }
+                case "volume-size" -> o.volumeSize = volumeSize(value);
                 case "password" -> o.passwordValue = value;
                 case "password-env" -> {
                     if (value.isBlank()) throw new Usage("環境變數名稱不可為空。");
@@ -333,6 +337,7 @@ public final class CommandLine {
         } else {
             if (seen.contains("level") || seen.contains("format"))
                 throw new Usage("--level 和 --format 僅適用於壓縮。");
+            if (seen.contains("volume-size")) throw new Usage("--volume-size 僅適用於壓縮。");
             if (seen.contains("threads") && !o.command.equals("extract"))
                 throw new Usage("--threads 僅適用於壓縮與解壓。");
             if (!o.command.equals("extract") && o.output != null)
@@ -402,6 +407,7 @@ public final class CommandLine {
                   -f, --format <format>        zip|7z|tar|gzip|lz4|xz|bzip2 or tar.<codec>
                   -l, --level 0..9             Compression level (default 5)
                   -t, --threads 0..64          Compress/extract workers; 0=auto, 1=sequential
+                  -v, --volume-size <size>     Compress: split into .001, .002 ... volumes (e.g. 100m)
                   -o, --output <directory>     Extract here (default ./<archive stem>)
                       --encoding <charset>     Legacy ZIP names for l/x/t (default IBM437)
                   -p, --password <value>       Password supplied as an argument
@@ -430,8 +436,9 @@ public final class CommandLine {
                 XZ/BZIP2 codecs are sequential; TAR variants can parallelize indexed file writes.
                 Framed stream listing/testing needs private temporary disk space for decoded contents.
                 RAR4/5 encrypted data and headers are supported with the password options.
-                RAR split volumes, custom VM code and links are not supported.
-                ZIP AES writing and ZIP/7z/RAR password reading are supported; no 7z AES writing.
+                Open x.7z.001/x.zip.001 (any raw split set) and RAR x.part1.rar or x.rar+.r00 sets.
+                RAR custom VM code and links are not supported; encrypted RAR volume sets are refused.
+                ZIP and 7z AES-256 writing and ZIP/7z/RAR password reading are supported.
                 Exit codes: 0 success, 1 operation failed, 2 usage error, 130 interrupted.
                 """);
     }
@@ -441,6 +448,7 @@ public final class CommandLine {
         ArchiveEngine.Format format;
         Charset filenameCharset = Charset.forName("IBM437");
         int level = 5, threads;
+        long volumeSize;
         boolean quiet, help, version, askPassword;
         final List<String> paths = new ArrayList<>();
 
@@ -453,6 +461,27 @@ public final class CommandLine {
                 return value.toCharArray();
             }
             return null;
+        }
+    }
+
+    /** Parses bytes with an optional k/m/g suffix (KiB/MiB/GiB); at least 64 KiB. */
+    static long volumeSize(String text) throws Usage {
+        String value = text.trim().toLowerCase(Locale.ROOT);
+        long unit = 1;
+        if (value.endsWith("k") || value.endsWith("m") || value.endsWith("g")) {
+            unit = switch (value.charAt(value.length() - 1)) {
+                case 'k' -> 1L << 10;
+                case 'm' -> 1L << 20;
+                default -> 1L << 30;
+            };
+            value = value.substring(0, value.length() - 1);
+        }
+        try {
+            long size = Math.multiplyExact(Long.parseLong(value), unit);
+            if (size < 64 * 1024) throw new Usage("分卷大小至少為 64k。");
+            return size;
+        } catch (NumberFormatException | ArithmeticException e) {
+            throw new Usage("分卷大小格式應為 <數字>[k|m|g]，例如 100m。");
         }
     }
 

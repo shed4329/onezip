@@ -22,8 +22,10 @@ Thanks to vibe coding, an old application gets a second life.
 
 - Double-click entries to open them with the default application (executables and scripts are blocked), configure TAR extraction layers, and choose legacy ZIP filename encodings.
 - Create and extract ZIP, 7z, TAR, GZIP, LZ4, XZ, BZIP2, and TAR combinations.
-- Open and extract RAR4/RAR5 archives.
-- Add, replace, and delete files in ZIP32 archives; create AES-256 encrypted ZIPs.
+- Open and extract RAR4/RAR5 archives, including multi-volume sets.
+- Write ZIP64 archives (large files, more than 65,534 entries), and AES-256 encrypted ZIP and 7z archives.
+- Split archives into `.001`, `.002`… volumes; open raw split sets (`.7z.001`, `.zip.001`) and RAR `.partN.rar` / `.r00` sets.
+- Add, replace, and delete files in ZIP32 archives; drag files out of an archive to extract them.
 - Multithreading, compression levels, live speed and progress, and cancellation.
 - Four interface languages, light/dark themes, accent colors, and customizable image backgrounds.
 - One application for GUI and CLI, with independently implemented Java compression codecs.

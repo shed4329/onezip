@@ -201,6 +201,7 @@ public final class ArchiveEntryExport {
     private static ArchiveReader openReader(
             Path archive, Charset charset, char[] password, BooleanSupplier cancelled, long limit)
             throws IOException {
+        archive = VolumeSet.resolve(archive, cancelled);
         if (archive.getFileName() == null) throw new IOException("Select an archive file");
         String name = archive.getFileName().toString().toLowerCase(Locale.ROOT);
         if (name.endsWith(".zip"))

@@ -20,8 +20,41 @@ final class SevenZAesInputStream extends InputStream {
     private long remaining;
     private boolean verified;
 
+    /** Derived keys shared by the folders of one archive; wiped when the archive closes. */
+    static final class KeyCache {
+        private final java.util.Map<String, byte[]> keys = new java.util.concurrent.ConcurrentHashMap<>();
+
+        private static String id(int cycles, byte[] salt) {
+            return cycles + ":" + HexFormat.of().formatHex(salt);
+        }
+
+        byte[] get(int cycles, byte[] salt) {
+            return keys.get(id(cycles, salt));
+        }
+
+        void put(int cycles, byte[] salt, byte[] key) {
+            keys.put(id(cycles, salt), key);
+        }
+
+        void clear() {
+            for (byte[] key : keys.values()) Arrays.fill(key, (byte) 0);
+            keys.clear();
+        }
+    }
+
     SevenZAesInputStream(
             InputStream in, byte[] properties, char[] password, long size, BooleanSupplier cancel)
+            throws IOException {
+        this(in, properties, password, size, cancel, null);
+    }
+
+    SevenZAesInputStream(
+            InputStream in,
+            byte[] properties,
+            char[] password,
+            long size,
+            BooleanSupplier cancel,
+            KeyCache cache)
             throws IOException {
         this.in = in;
         this.cancel = cancel;
@@ -43,18 +76,23 @@ final class SevenZAesInputStream extends InputStream {
                 System.arraycopy(salt, 0, key, 0, n);
                 System.arraycopy(passwordBytes, 0, key, n, Math.min(passwordBytes.length, 32 - n));
             } else {
-                MessageDigest hash = MessageDigest.getInstance("SHA-256");
-                byte[] counter = new byte[8];
-                for (long i = 0, n = 1L << cycles; i < n; i++) {
-                    if ((i & 4095) == 0) ReadSupport.check(cancel);
-                    hash.update(salt);
-                    hash.update(passwordBytes);
-                    hash.update(counter);
-                    for (int j = 0; j < 8; j++) {
-                        if (++counter[j] != 0) break;
+                byte[] cached = cache == null ? null : cache.get(cycles, salt);
+                if (cached != null) key = cached.clone();
+                else {
+                    MessageDigest hash = MessageDigest.getInstance("SHA-256");
+                    byte[] counter = new byte[8];
+                    for (long i = 0, n = 1L << cycles; i < n; i++) {
+                        if ((i & 4095) == 0) ReadSupport.check(cancel);
+                        hash.update(salt);
+                        hash.update(passwordBytes);
+                        hash.update(counter);
+                        for (int j = 0; j < 8; j++) {
+                            if (++counter[j] != 0) break;
+                        }
                     }
+                    key = hash.digest();
+                    if (cache != null) cache.put(cycles, salt, key.clone());
                 }
-                key = hash.digest();
             }
             aes = Cipher.getInstance("AES/ECB/NoPadding");
             aes.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"));

@@ -23,6 +23,7 @@ public final class ArchiveTask extends Task<Path> {
     private volatile long totalBytes;
     private volatile int fileIndex, fileCount;
     private String compressionComment = "";
+    private long volumeSize;
     private boolean smartExtraction;
     private boolean expandTar = true;
 
@@ -167,6 +168,23 @@ public final class ArchiveTask extends Task<Path> {
         return task;
     }
 
+    /** Compression that splits the finished archive into .001, .002 ... volumes (0 = no split). */
+    public static ArchiveTask compress(
+            List<Path> sources,
+            Path output,
+            ArchiveEngine.Format format,
+            int level,
+            char[] password,
+            int threads,
+            String comment,
+            long volumeSize) {
+        if (volumeSize != 0 && volumeSize < 64 * 1024)
+            throw new IllegalArgumentException(t("validation.volumeSize"));
+        var task = compress(sources, output, format, level, password, threads, comment);
+        task.volumeSize = volumeSize;
+        return task;
+    }
+
     public static ArchiveTask extract(Path archive, Path destination, char[] password) {
         return extract(archive, destination, password, 0);
     }
@@ -290,7 +308,8 @@ public final class ArchiveTask extends Task<Path> {
                                         this::isCancelled,
                                         observer,
                                         threads,
-                                        compressionComment);
+                                        compressionComment,
+                                        volumeSize);
             fileIndex = fileCount;
             updateProgress(1, 1);
             return result;
