@@ -5,7 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 
-/** ZIP32 container writer with our DEFLATE, CRC32 and AE-2 framing. */
+/** ZIP/ZIP64 container writer with our DEFLATE, CRC32 and AE-2 framing. */
 final class ZipWriter implements AutoCloseable {
     private record Entry(
             byte[] name,
@@ -18,7 +18,21 @@ final class ZipWriter implements AutoCloseable {
             long packed,
             long offset,
             int time,
-            int date) {}
+            int date,
+            boolean zip64) {}
+
+    /** Entries at least this large get a ZIP64 local header; their size is known up front. */
+    static final long ZIP64_ENTRY = 0xF0000000L;
+
+    private static final long U32 = 0xffffffffL;
+
+    private long zip64Threshold = ZIP64_ENTRY;
+
+    /** Test hook: lowers the size from which entries use ZIP64 headers. */
+    ZipWriter zip64Threshold(long threshold) {
+        zip64Threshold = threshold;
+        return this;
+    }
 
     private final OutputStream out;
     private final List<Entry> entries = new ArrayList<>();
@@ -93,11 +107,9 @@ final class ZipWriter implements AutoCloseable {
     }
 
     void append(Fragment fragment) throws IOException {
-        if (finished || entries.size() >= 65534)
-            throw new IOException("ZIP entry count exceeds ZIP32 limit");
+        if (finished) throw new IOException("ZIP writer already finished");
         Entry e = fragment.entry;
-        long size = fragment.bytes.size(), offset = position;
-        if (size >= 0xffffffffL - position) throw new IOException("ZIP32 archive too large");
+        long offset = position;
         fragment.bytes.writeTo(out);
         entries.add(
                 new Entry(
@@ -111,7 +123,8 @@ final class ZipWriter implements AutoCloseable {
                         e.packed,
                         offset,
                         e.time,
-                        e.date));
+                        e.date,
+                        e.zip64));
     }
 
     OutputStream begin(String name, boolean directory, long size) throws IOException {
@@ -120,8 +133,8 @@ final class ZipWriter implements AutoCloseable {
 
     OutputStream begin(String name, boolean directory, long size, ArchiveTimes times)
             throws IOException {
-        if (entries.size() >= 65534 || size >= 0xffffffffL || position >= 0xffffffffL)
-            throw new IOException("此 Java ZIP 寫入器目前支援 ZIP32（單檔小於 4 GiB、最多 65534 個項目）");
+        if (finished) throw new IOException("ZIP writer already finished");
+        boolean zip64 = size >= zip64Threshold;
         byte[] bytes = name.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > 65535) throw new IOException("ZIP entry name too long");
         boolean encrypted = !directory && password.length != 0;
@@ -153,16 +166,25 @@ final class ZipWriter implements AutoCloseable {
         long offset = position;
         BinaryWriter local = new BinaryWriter();
         local.le(0x04034b50, 4);
-        local.le(20, 2);
+        local.le(zip64 ? 45 : 20, 2);
         local.le(flags, 2);
         local.le(method, 2);
         local.le(dosTime, 2);
         local.le(dosDate, 2);
-        local.le(0, 12);
+        if (zip64) {
+            local.le(0, 4);
+            local.le(U32, 4);
+            local.le(U32, 4);
+        } else local.le(0, 12);
         local.le(bytes.length, 2);
-        local.le(ex.length, 2);
+        local.le(ex.length + (zip64 ? 20 : 0), 2);
         local.append(bytes);
         local.append(ex);
+        if (zip64) {
+            local.le(1, 2);
+            local.le(16, 2);
+            local.le(0, 16);
+        }
         emit(local);
         return new OutputStream() {
             final long start = position;
@@ -197,19 +219,19 @@ final class ZipWriter implements AutoCloseable {
                 if (encoder != null) encoder.finish();
                 if (aes != null) aes.finish();
                 long packed = position - start;
-                if (written != size || packed >= 0xffffffffL)
-                    throw new IOException("來源大小已改變或超過 ZIP32 限制: " + name);
+                if (written != size || (!zip64 && packed >= U32))
+                    throw new IOException("來源大小已改變或壓縮後超出預期: " + name);
                 long checksum = encrypted ? 0 : crc.value();
                 BinaryWriter dd = new BinaryWriter();
                 dd.le(0x08074b50, 4);
                 dd.le(checksum, 4);
-                dd.le(packed, 4);
-                dd.le(written, 4);
+                dd.le(packed, zip64 ? 8 : 4);
+                dd.le(written, zip64 ? 8 : 4);
                 emit(dd);
                 entries.add(
                         new Entry(
                                 bytes, ex, directory, flags, method, checksum, written, packed,
-                                offset, dosTime, dosDate));
+                                offset, dosTime, dosDate, zip64));
                 closed = true;
             }
         };
@@ -219,35 +241,65 @@ final class ZipWriter implements AutoCloseable {
         if (finished) return;
         long start = position;
         for (Entry e : entries) {
+            boolean bigSize = e.size >= U32, bigPacked = e.packed >= U32, bigOffset = e.offset >= U32;
+            BinaryWriter z = new BinaryWriter();
+            if (bigSize) z.le(e.size, 8);
+            if (bigPacked) z.le(e.packed, 8);
+            if (bigOffset) z.le(e.offset, 8);
+            int extraLength = e.extra.length + (z.size() == 0 ? 0 : 4 + z.size());
+            int version = e.zip64 || z.size() != 0 ? 45 : 20;
             BinaryWriter c = new BinaryWriter();
             c.le(0x02014b50, 4);
-            c.le(20, 2);
-            c.le(20, 2);
+            c.le(version, 2);
+            c.le(version, 2);
             c.le(e.flags, 2);
             c.le(e.method, 2);
             c.le(e.time, 2);
             c.le(e.date, 2);
             c.le(e.crc, 4);
-            c.le(e.packed, 4);
-            c.le(e.size, 4);
+            c.le(bigPacked ? U32 : e.packed, 4);
+            c.le(bigSize ? U32 : e.size, 4);
             c.le(e.name.length, 2);
-            c.le(e.extra.length, 2);
+            c.le(extraLength, 2);
             c.le(0, 6);
             c.le(e.directory ? 0x10 : 0, 4);
-            c.le(e.offset, 4);
+            c.le(bigOffset ? U32 : e.offset, 4);
             c.append(e.name);
             c.append(e.extra);
+            if (z.size() != 0) {
+                c.le(1, 2);
+                c.le(z.size(), 2);
+                c.append(z.toByteArray());
+            }
             emit(c);
         }
         long size = position - start;
-        if (position >= 0xffffffffL) throw new IOException("ZIP32 archive too large");
+        long count = entries.size();
+        if (count >= 0xffff || size >= U32 || start >= U32) {
+            BinaryWriter z = new BinaryWriter();
+            z.le(0x06064b50, 4);
+            z.le(44, 8);
+            z.le(45, 2);
+            z.le(45, 2);
+            z.le(0, 4);
+            z.le(0, 4);
+            z.le(count, 8);
+            z.le(count, 8);
+            z.le(size, 8);
+            z.le(start, 8);
+            z.le(0x07064b50, 4);
+            z.le(0, 4);
+            z.le(position, 8);
+            z.le(1, 4);
+            emit(z);
+        }
         BinaryWriter end = new BinaryWriter();
         end.le(0x06054b50, 4);
         end.le(0, 4);
-        end.le(entries.size(), 2);
-        end.le(entries.size(), 2);
-        end.le(size, 4);
-        end.le(start, 4);
+        end.le(count >= 0xffff ? 0xffff : count, 2);
+        end.le(count >= 0xffff ? 0xffff : count, 2);
+        end.le(size >= U32 ? U32 : size, 4);
+        end.le(start >= U32 ? U32 : start, 4);
         end.le(0, 2);
         emit(end);
         finished = true;

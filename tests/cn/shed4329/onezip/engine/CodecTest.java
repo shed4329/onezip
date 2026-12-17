@@ -122,10 +122,9 @@ class CodecTest {
             assertArrayEquals(data,decode(encode(data,sample%10)),"sample="+sample);
         }
     }
-    @Test void sevenZWithOnlyEmptyEntriesAndZip32Limits()throws Exception{
+    @Test void sevenZWithOnlyEmptyEntries()throws Exception{
         Path archive=temp.resolve("empty.7z");
         try(SevenZWriter writer=new SevenZWriter(archive,5)){writer.begin("folder/",true,0).close();writer.begin("folder/empty",false,0).close();writer.finish();}
         try(SevenZFile reader=SevenZFile.builder().setPath(archive).get()){assertTrue(reader.getNextEntry().isDirectory());assertEquals(0,reader.getNextEntry().getSize());assertNull(reader.getNextEntry());}
-        try(ZipWriter writer=new ZipWriter(temp.resolve("limit.zip"),5,null)){assertThrows(IOException.class,()->writer.begin("huge",false,0xffffffffL));}
     }
 }
