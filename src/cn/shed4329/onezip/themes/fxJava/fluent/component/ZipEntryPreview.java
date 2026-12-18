@@ -65,6 +65,11 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                     },
                     new ThreadPoolExecutor.DiscardOldestPolicy());
     private Task<Listing> current;
+    private Task<List<java.io.File>> dragTask;
+    private Path preparedArchive;
+    private List<String> preparedNames;
+    private List<java.io.File> preparedFiles;
+    private boolean documentBusy, dragBusy;
     private Path selected;
     private boolean closed;
 
@@ -72,13 +77,19 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         this(FileManager::openDocument);
     }
 
+    private void updateCancelVisible() {
+        boolean show = documentBusy || dragBusy;
+        cancelOpen.setVisible(show);
+        cancelOpen.setManaged(show);
+    }
+
     ZipEntryPreview(ArchiveDocumentOpener.DocumentLauncher launcher) {
         documents =
                 new ArchiveDocumentOpener(
                         status::setText,
                         value -> {
-                            cancelOpen.setVisible(value);
-                            cancelOpen.setManaged(value);
+                            documentBusy = value;
+                            updateCancelVisible();
                         },
                         launcher);
         setSpacing(0);
@@ -262,7 +273,11 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         cancelOpen.setId("document-open-cancel");
         cancelOpen.setVisible(false);
         cancelOpen.setManaged(false);
-        cancelOpen.setOnAction(e -> documents.cancel());
+        cancelOpen.setOnAction(
+                e -> {
+                    documents.cancel();
+                    cancelDrag();
+                });
         HBox header = new HBox(8, progress, status, selection, cancelOpen);
         HBox.setHgrow(status, Priority.ALWAYS);
         header.getStyleClass().add("archive-statusbar");
@@ -427,6 +442,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
             return;
         }
         documents.reset();
+        resetDrag();
         Arrays.fill(sessionPassword, '\0');
         sessionPassword = password.clone();
         restorePath = "";
@@ -548,11 +564,68 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     private static final int DRAG_FILES = 50;
 
     /**
-     * Dragging selected files out of the table: each is exported verified into a private temporary
-     * directory first (the drag needs real files at its start), then handed to the drop target.
+     * Exports a batch of archive files into numbered subdirectories of {@code root}. On any error
+     * or cancellation before the whole batch completes, every file and directory created here (as
+     * well as {@code root}) is removed immediately.
+     */
+    static List<java.io.File> exportBatch(
+            Path archive,
+            List<ArchiveEngine.ArchiveItem> items,
+            Path root,
+            java.nio.charset.Charset charset,
+            char[] password,
+            java.util.function.BooleanSupplier cancelled,
+            long limit)
+            throws java.io.IOException {
+        List<Path> createdFiles = new ArrayList<>();
+        List<Path> createdFolders = new ArrayList<>();
+        List<java.io.File> result = new ArrayList<>();
+        try {
+            for (ArchiveEngine.ArchiveItem item : items) {
+                if (cancelled != null && cancelled.getAsBoolean())
+                    throw new java.io.IOException("已取消");
+                Path folder = root.resolve(Integer.toString(result.size()));
+                Path file =
+                        cn.shed4329.onezip.engine.ArchiveEntryExport.export(
+                                archive, item, folder, charset, password, cancelled, limit);
+                createdFolders.add(folder);
+                createdFiles.add(file);
+                result.add(file.toFile());
+            }
+            if (cancelled != null && cancelled.getAsBoolean())
+                throw new java.io.IOException("已取消");
+            // JVM deletes in reverse registration order: files, folders, then root.
+            root.toFile().deleteOnExit();
+            for (int i = 0; i < createdFolders.size(); i++) {
+                createdFolders.get(i).toFile().deleteOnExit();
+                createdFiles.get(i).toFile().deleteOnExit();
+            }
+            return List.copyOf(result);
+        } catch (java.io.IOException | RuntimeException | Error failure) {
+            for (int i = createdFiles.size() - 1; i >= 0; i--) {
+                try {
+                    java.nio.file.Files.deleteIfExists(createdFiles.get(i));
+                    java.nio.file.Files.deleteIfExists(createdFolders.get(i));
+                } catch (java.io.IOException cleanup) {
+                    failure.addSuppressed(cleanup);
+                }
+            }
+            try {
+                java.nio.file.Files.deleteIfExists(root);
+            } catch (java.io.IOException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * Dragging selected files out of the table: if the selection has already been prepared in the
+     * background, hand the temporary copies to the Dragboard immediately; otherwise start a
+     * cancellable background export so the FX thread never blocks on solid archives.
      */
     private void dragOut(javafx.scene.input.MouseEvent event) {
-        if (selected == null || directory == null || !event.isPrimaryButtonDown()) return;
+        if (closed || selected == null || directory == null || !event.isPrimaryButtonDown()) return;
         List<ArchiveEngine.ArchiveItem> items = selectedItems();
         if (items.isEmpty()) return;
         long total = 0;
@@ -564,35 +637,102 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                 return;
             }
         }
-        try {
-            java.nio.file.Path root = java.nio.file.Files.createTempDirectory("onezip-drag-");
-            root.toFile().deleteOnExit(); // JVM deletes in reverse order: files, folders, root
-            List<java.io.File> files = new ArrayList<>();
-            for (ArchiveEngine.ArchiveItem item : items) {
-                java.nio.file.Path folder = root.resolve(Integer.toString(files.size()));
-                java.nio.file.Path file =
-                        cn.shed4329.onezip.engine.ArchiveEntryExport.export(
-                                selected,
-                                item,
-                                folder,
-                                activeCharset,
-                                sessionPassword,
-                                null,
-                                DRAG_LIMIT);
-                folder.toFile().deleteOnExit();
-                file.toFile().deleteOnExit();
-                files.add(file.toFile());
-            }
+        List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
+        if (preparedFiles != null
+                && selected.equals(preparedArchive)
+                && names.equals(preparedNames)
+                && preparedFiles.stream().allMatch(java.io.File::isFile)) {
             javafx.scene.input.Dragboard board =
                     table.startDragAndDrop(javafx.scene.input.TransferMode.COPY);
             javafx.scene.input.ClipboardContent content =
                     new javafx.scene.input.ClipboardContent();
-            content.putFiles(files);
+            content.putFiles(preparedFiles);
             board.setContent(content);
-        } catch (java.io.IOException failure) {
-            status.setText(t("document.failed") + Objects.toString(failure.getMessage(), ""));
+            event.consume();
+            return;
         }
+        if (dragTask != null) {
+            event.consume();
+            return;
+        }
+        Path archive = selected;
+        java.nio.charset.Charset charset = activeCharset;
+        char[] owned = sessionPassword.clone();
+        Task<List<java.io.File>> task =
+                new Task<>() {
+                    @Override
+                    protected List<java.io.File> call() throws Exception {
+                        char[] secret;
+                        synchronized (owned) {
+                            secret = owned.clone();
+                            Arrays.fill(owned, '\0');
+                        }
+                        try {
+                            Path root = java.nio.file.Files.createTempDirectory("onezip-drag-");
+                            return exportBatch(
+                                    archive, items, root, charset, secret, this::isCancelled,
+                                    DRAG_LIMIT);
+                        } finally {
+                            Arrays.fill(secret, '\0');
+                        }
+                    }
+
+                    @Override
+                    protected void cancelled() {
+                        synchronized (owned) {
+                            Arrays.fill(owned, '\0');
+                        }
+                    }
+                };
+        dragTask = task;
+        dragBusy = true;
+        updateCancelVisible();
+        status.setText(t("archive.dragPreparing"));
+        task.setOnSucceeded(
+                e -> {
+                    if (dragTask != task || closed) return;
+                    dragTask = null;
+                    dragBusy = false;
+                    updateCancelVisible();
+                    preparedArchive = archive;
+                    preparedNames = names;
+                    preparedFiles = task.getValue();
+                    status.setText(t("archive.dragReady"));
+                });
+        task.setOnFailed(
+                e -> {
+                    if (dragTask != task || closed) return;
+                    dragTask = null;
+                    dragBusy = false;
+                    updateCancelVisible();
+                    status.setText(
+                            t("document.failed")
+                                    + Objects.toString(task.getException().getMessage(), ""));
+                });
+        task.setOnCancelled(
+                e -> {
+                    if (dragTask != task || closed) return;
+                    dragTask = null;
+                    dragBusy = false;
+                    updateCancelVisible();
+                    status.setText(t("document.cancelled"));
+                });
+        Thread.ofPlatform().daemon().name("onezip-drag-export").start(task);
         event.consume();
+    }
+
+    private void cancelDrag() {
+        if (dragTask != null) dragTask.cancel(true);
+    }
+
+    private void resetDrag() {
+        cancelDrag();
+        dragTask = null;
+        dragBusy = false;
+        updateCancelVisible();
+        preparedArchive = null;
+        preparedNames = null;
+        preparedFiles = null;
     }
 
     private void open(ArchiveEngine.ArchiveItem item) {
@@ -681,6 +821,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         if (closed) return;
         closed = true;
         documents.close();
+        resetDrag();
         if (current != null) current.cancel(true);
         current = null;
         loader.shutdownNow();

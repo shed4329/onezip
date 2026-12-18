@@ -1,11 +1,17 @@
 package cn.shed4329.onezip.themes.fxJava.fluent.component;
 
 import static org.junit.jupiter.api.Assertions.*;
-import java.nio.file.Path;
+
+import cn.shed4329.onezip.engine.ArchiveEngine;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class FileManagerTest {
+    @TempDir Path temp;
     @Test void foldersOpenInsideButFilesAreSelectedWithoutShellConcatenation() {
         Path explorer = Path.of("explorer.exe");
         Path folder = Path.of("test data", "資料 1");
@@ -19,7 +25,53 @@ class FileManagerTest {
     @Test void quickOpenAcceptsDocumentsButDoesNotLaunchExecutableNames() {
         for (String name : List.of("notes.TXT", "image.JpG", "folder/readme.md", "image.webp", "doc.pdf", "sheet.xlsx", "a.zip", "song.mp3"))
             assertTrue(ArchiveDocumentOpener.supported(name));
-        for (String name : List.of("photo.jpg.exe", "run.bat", "run.bat. ", "launch.lnk", "script.ps1", "noext", "dir/.hidden", "x."))
+        for (String name : List.of("photo.jpg.exe", "run.bat", "run.bat. ", "launch.lnk", "script.ps1", "payload.py", "app.pyw", "mod.pyc", "noext", "dir/.hidden", "x."))
             assertFalse(ArchiveDocumentOpener.supported(name));
+    }
+
+    @Test void dragBatchFailureCleansUpPreviouslyExportedFilesAndRoot() throws Exception {
+        Path src = Files.createDirectory(temp.resolve("src"));
+        Files.writeString(src.resolve("a.txt"), "good-content-aaaa");
+        Files.writeString(src.resolve("b.txt"), "bad-content-bbbbb");
+        Path zip = temp.resolve("sample.zip");
+        new ArchiveEngine()
+                .compress(List.of(src), zip, ArchiveEngine.Format.ZIP, 0, null, null, null, 1);
+        // Corrupt a payload byte of b.txt in the stored ZIP so its CRC fails during export.
+        byte[] bytes = Files.readAllBytes(zip);
+        byte[] marker = "bad-content-bbbbb".getBytes(StandardCharsets.UTF_8);
+        int pos = -1;
+        for (int i = 0; i <= bytes.length - marker.length; i++) {
+            boolean match = true;
+            for (int j = 0; j < marker.length; j++)
+                if (bytes[i + j] != marker[j]) {
+                    match = false;
+                    break;
+                }
+            if (match) {
+                pos = i;
+                break;
+            }
+        }
+        assertTrue(pos >= 0);
+        bytes[pos] ^= 0x55;
+        Files.write(zip, bytes);
+
+        List<ArchiveEngine.ArchiveItem> items =
+                new ArchiveEngine()
+                        .list(zip, null, null).stream().filter(i -> !i.directory()).toList();
+        assertEquals(2, items.size());
+        Path dragRoot = Files.createTempDirectory(temp, "drag-root-");
+        assertThrows(
+                IOException.class,
+                () ->
+                        ZipEntryPreview.exportBatch(
+                                zip,
+                                items,
+                                dragRoot,
+                                StandardCharsets.UTF_8,
+                                new char[0],
+                                null,
+                                64L * 1024 * 1024));
+        assertFalse(Files.exists(dragRoot), "Temporary drag root must be removed on batch failure");
     }
 }

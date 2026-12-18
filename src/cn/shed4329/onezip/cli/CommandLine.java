@@ -437,7 +437,8 @@ public final class CommandLine {
                 Framed stream listing/testing needs private temporary disk space for decoded contents.
                 RAR4/5 encrypted data and headers are supported with the password options.
                 Open x.7z.001/x.zip.001 (any raw split set) and RAR x.part1.rar or x.rar+.r00 sets.
-                RAR custom VM code and links are not supported; encrypted RAR volume sets are refused.
+                RAR custom VM code and links are not supported; RAR volume sets with encrypted
+                headers or encrypted files spanning volumes are refused.
                 ZIP and 7z AES-256 writing and ZIP/7z/RAR password reading are supported.
                 Exit codes: 0 success, 1 operation failed, 2 usage error, 130 interrupted.
                 """);

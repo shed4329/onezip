@@ -23,7 +23,7 @@ final class ArchiveDocumentOpener implements AutoCloseable {
                     "exe", "com", "scr", "pif", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe",
                     "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "scf", "msi", "msp", "msix",
                     "appx", "reg", "inf", "cpl", "dll", "sys", "jar", "application", "gadget",
-                    "sh", "command", "app");
+                    "sh", "command", "app", "py", "pyw", "pyc");
 
     @FunctionalInterface
     interface DocumentLauncher {

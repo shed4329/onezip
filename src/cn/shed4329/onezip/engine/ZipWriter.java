@@ -21,8 +21,16 @@ final class ZipWriter implements AutoCloseable {
             int date,
             boolean zip64) {}
 
-    /** Entries at least this large get a ZIP64 local header; their size is known up front. */
-    static final long ZIP64_ENTRY = 0xF0000000L;
+    /**
+     * Entries at least this large (4 GiB - 1 MiB) get a ZIP64 local header and 8-byte data
+     * descriptor. Because the compressed size is not known when writing the local header,
+     * incompressible data close to 4 GiB (DEFLATE stored-block worst-case expansion is ~330 KiB
+     * plus 28 bytes for AES) would otherwise overflow the 32-bit descriptor. JDK 21's {@code
+     * ZipInputStream} only expects an 8-byte descriptor when actual uncompressed or compressed
+     * bytes exceed 4 GiB, so entries in {@code [0xFFF00000, 0xFFFFFFFF]} whose packed size stays
+     * under 4 GiB require a central-directory reader such as {@code ZipFile}.
+     */
+    static final long ZIP64_ENTRY = 0xFFF00000L;
 
     private static final long U32 = 0xffffffffL;
 

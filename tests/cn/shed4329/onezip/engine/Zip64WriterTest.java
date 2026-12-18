@@ -5,7 +5,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -40,6 +42,30 @@ class Zip64WriterTest {
         new ArchiveEngine().extract(zip, out, null, null, null);
         assertArrayEquals(big, Files.readAllBytes(out.resolve("big.bin")));
         assertArrayEquals(small, Files.readAllBytes(out.resolve("small.bin")));
+    }
+
+    @Test
+    void standardEntriesRemainStreamableByJdkZipInputStream() throws Exception {
+        Path zip = temp.resolve("streamable.zip");
+        byte[] a = data(200_000, 10), b = data(50, 11);
+        try (ZipWriter writer = new ZipWriter(zip, 5, null)) {
+            try (OutputStream out = writer.begin("a.bin", false, a.length)) {
+                out.write(a);
+            }
+            try (OutputStream out = writer.begin("b.bin", false, b.length)) {
+                out.write(b);
+            }
+            writer.finish();
+        }
+        try (ZipInputStream stream = new ZipInputStream(Files.newInputStream(zip))) {
+            ZipEntry first = stream.getNextEntry();
+            assertEquals("a.bin", first.getName());
+            assertArrayEquals(a, stream.readAllBytes());
+            ZipEntry second = stream.getNextEntry();
+            assertEquals("b.bin", second.getName());
+            assertArrayEquals(b, stream.readAllBytes());
+            assertNull(stream.getNextEntry());
+        }
     }
 
     @Test

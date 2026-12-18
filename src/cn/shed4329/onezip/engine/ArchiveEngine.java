@@ -170,43 +170,34 @@ public final class ArchiveEngine {
             BooleanSupplier cancelled,
             Progress progress,
             int threads,
-            String comment,
-            long volumeSize)
+            String comment)
             throws IOException {
-        if (volumeSize < 0 || (volumeSize != 0 && volumeSize < 64 * 1024))
-            throw new IllegalArgumentException("分卷大小應為 0 或至少 64 KiB");
-        Path absolute = output.toAbsolutePath().normalize();
-        if (volumeSize != 0 && absolute.getFileName() != null)
-            // Fail before the expensive work when the first volume already exists.
-            if (Files.exists(
-                    absolute.resolveSibling(absolute.getFileName() + ".001"),
-                    LinkOption.NOFOLLOW_LINKS))
-                throw new FileAlreadyExistsException(absolute + ".001");
-        Path result =
-                compress(
-                        sources, output, format, level, password, cancelled, progress, threads,
-                        comment);
-        if (volumeSize == 0) return result;
-        return VolumeSet.split(result, volumeSize, cancelled).getFirst();
+        return compress(
+                sources, output, format, level, password, cancelled, progress, threads, comment, 0);
     }
 
     /**
-     * Plans inputs, encodes to a private sibling staging file and publishes on success.
+     * Plans inputs, encodes to a private sibling staging file and publishes on success. When
+     * {@code volumeSize} is non-zero, the staging file is split directly into raw numbered volumes
+     * {@code output.001, output.002, ...} of at most {@code volumeSize} bytes (the layout 7-Zip
+     * joins and reads) without publishing an intermediate single file.
      *
      * @param sources input files/directories; archived names are derived without reading GUI
      *     settings
      * @param output new archive path, which must not already exist
      * @param format writable container/codec combination
      * @param level -1 for the codec default, or 0 through 9; support varies by format
-     * @param password caller-owned password, null/empty for no encryption; encrypted writing is ZIP and 7z
-     *     (AES-256) only
+     * @param password caller-owned password, null/empty for no encryption; encrypted writing is ZIP
+     *     and 7z (AES-256) only
      * @param cancelled optional cooperative cancellation predicate
      * @param progress optional thread-safe progress receiver
      * @param threads 0 for an automatic upper bound, or 1 through 64
      * @param comment UTF-8 global ZIP description; must be empty for other formats
-     * @return normalized absolute path of the published archive
+     * @param volumeSize volume size in bytes (at least 64 KiB), or 0 for a single file
+     * @return normalized absolute path of the published archive, or the first volume when {@code
+     *     volumeSize} is non-zero
      * @throws IOException when validation, encoding or publication fails
-     * @throws IllegalArgumentException for an invalid level or worker count
+     * @throws IllegalArgumentException for an invalid level, worker count or volume size
      */
     public Path compress(
             List<Path> sources,
@@ -217,11 +208,14 @@ public final class ArchiveEngine {
             BooleanSupplier cancelled,
             Progress progress,
             int threads,
-            String comment)
+            String comment,
+            long volumeSize)
             throws IOException {
         Objects.requireNonNull(sources);
         Objects.requireNonNull(format);
         Objects.requireNonNull(comment);
+        if (volumeSize < 0 || (volumeSize != 0 && volumeSize < 64 * 1024))
+            throw new IllegalArgumentException("分卷大小應為 0 或至少 64 KiB");
         if (!comment.isEmpty() && format != Format.ZIP) throw new IOException("目前仅支持 ZIP 压缩包注释");
         if (comment.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 65535)
             throw new IOException("ZIP 注释超过 65535 UTF-8 字节");
@@ -233,6 +227,7 @@ public final class ArchiveEngine {
         check(cancelled);
         if (Files.exists(output, LinkOption.NOFOLLOW_LINKS))
             throw new FileAlreadyExistsException(output.toString());
+        if (volumeSize != 0) VolumeSet.requireNoVolumes(output);
         List<Item> items = plan(sources, output, cancelled);
         if (singleStreamFormat(format) && (items.size() != 1 || items.getFirst().directory))
             throw new IOException("單檔串流格式僅接受一個一般檔案；多檔案或資料夾請使用相應 TAR 格式。");
@@ -335,10 +330,16 @@ public final class ArchiveEngine {
             check(cancelled);
             if (!comment.isEmpty()) ZipComments.write(staging, comment);
             check(cancelled);
-            Files.move(staging, output);
+            Path result;
+            if (volumeSize == 0) {
+                Files.move(staging, output);
+                result = output;
+            } else {
+                result = VolumeSet.split(staging, output, volumeSize, cancelled).getFirst();
+            }
             published = true;
             observer.update(total, total, "完成");
-            return output;
+            return result;
         } finally {
             if (!published) Files.deleteIfExists(staging);
         }

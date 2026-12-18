@@ -37,6 +37,7 @@ public final class ArchiveTask extends Task<Path> {
     }
 
     private volatile Path resolvedDestination;
+    private volatile Path resolvedArchive;
 
     public int fileIndex() {
         return fileIndex;
@@ -72,7 +73,7 @@ public final class ArchiveTask extends Task<Path> {
                 ? null
                 : destination != null
                         ? resolvedDestination != null ? resolvedDestination : destination
-                        : archive;
+                        : resolvedArchive != null ? resolvedArchive : archive;
     }
 
     public String operationLabel() {
@@ -310,6 +311,7 @@ public final class ArchiveTask extends Task<Path> {
                                         threads,
                                         compressionComment,
                                         volumeSize);
+            if (destination == null) resolvedArchive = result;
             fileIndex = fileCount;
             updateProgress(1, 1);
             return result;

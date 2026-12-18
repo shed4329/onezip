@@ -19,12 +19,22 @@ final class RarArchiveReader implements ArchiveReader {
             boolean solid,
             byte[] hash,
             RarCrypto.Info crypto,
-            long[] parts) {}
+            long[] parts,
+            Long[] partCrcs) {}
 
     private static final byte[] SIGNATURE5 = {82, 97, 114, 33, 26, 7, 1, 0};
 
     /** Joins a continuation part to its predecessor; size and checksums come from the last part. */
-    private static File merge(File previous, File part) throws IOException {
+    private static File merge(File previous, File part, boolean five) throws IOException {
+        if (previous.entry.directory()
+                || part.entry.directory()
+                || previous.crypto != null
+                || part.crypto != null
+                || previous.method != part.method
+                || previous.version != part.version
+                || previous.dictionary != part.dictionary
+                || previous.solid != part.solid)
+            throw RarCodec.bad("分卷續段解碼參數不一致");
         long[] known =
                 previous.parts == null
                         ? new long[] {previous.offset, previous.packed}
@@ -32,18 +42,24 @@ final class RarArchiveReader implements ArchiveReader {
         long[] parts = Arrays.copyOf(known, known.length + 2);
         parts[known.length] = part.offset;
         parts[known.length + 1] = part.packed;
+        Long[] knownCrcs =
+                previous.partCrcs == null ? new Long[] {null} : previous.partCrcs;
+        Long[] partCrcs = Arrays.copyOf(knownCrcs, knownCrcs.length + 1);
+        partCrcs[knownCrcs.length] =
+                five && part.partCrcs != null ? part.partCrcs[0] : null;
         return new File(
                 new Entry(previous.entry.name(), false, part.entry.size()),
                 previous.offset,
                 ReadSupport.add(previous.packed, part.packed),
-                part.crc != null ? part.crc : previous.crc,
+                part.crc,
                 previous.dictionary,
                 previous.method,
                 previous.version,
                 previous.solid,
-                part.hash != null ? part.hash : previous.hash,
+                part.hash,
                 null,
-                parts);
+                parts,
+                partCrcs);
     }
 
     /** Applies the per-file checks that need the complete (possibly multi-volume) file. */
@@ -62,7 +78,17 @@ final class RarArchiveReader implements ArchiveReader {
             private boolean advance() throws IOException {
                 if (current == null) {
                     if (next >= f.parts.length) return false;
-                    current = ReadSupport.region(file, f.parts[next], f.parts[next + 1]);
+                    int index = next / 2;
+                    long length = f.parts[next + 1];
+                    InputStream region = ReadSupport.region(file, f.parts[next], length);
+                    Long expectedCrc =
+                            f.partCrcs != null && index < f.partCrcs.length
+                                    ? f.partCrcs[index]
+                                    : null;
+                    current =
+                            expectedCrc == null
+                                    ? region
+                                    : ReadSupport.verified(region, length, expectedCrc, true, cancel);
                     next += 2;
                 }
                 return true;
@@ -249,6 +275,7 @@ final class RarArchiveReader implements ArchiveReader {
     private List<File> parse5() throws IOException {
         List<File> result = new ArrayList<>();
         boolean main = false, ended = false, pendingSplit = false;
+        int volumeIndex = 0;
         RarCrypto.Info headers = null;
         while (file.getFilePointer() < file.length()) {
             ReadSupport.check(cancel);
@@ -275,7 +302,15 @@ final class RarArchiveReader implements ArchiveReader {
             if (type == 1) {
                 if (main) throw RarCodec.bad("重複主標頭");
                 main = true;
-                vint(h); // archive flags: the volume bit needs no special handling here
+                long archiveFlags = vint(h);
+                boolean hasVolNumber = (archiveFlags & 2) != 0;
+                if (volumeIndex == 0) {
+                    if (hasVolNumber && vint(h) != 0) throw RarCodec.bad("首卷卷號無效");
+                } else {
+                    if ((archiveFlags & 1) == 0 || !hasVolNumber)
+                        throw RarCodec.bad("後續分卷缺少卷號");
+                    if (vint(h) != volumeIndex) throw RarCodec.bad("分卷順序不連續");
+                }
             } else if (type == 2) {
                 if (!main) throw RarCodec.bad("缺少主標頭");
                 long ff = vint(h), unpacked = vint(h), attrs = vint(h);
@@ -339,14 +374,15 @@ final class RarArchiveReader implements ArchiveReader {
                                 (compression & 64) != 0,
                                 hash,
                                 encryption,
-                                splitAfter ? new long[] {data, packed} : null);
+                                splitAfter ? new long[] {data, packed} : null,
+                                splitAfter ? new Long[] {dataCrc} : null);
                 File finished = part;
                 if (splitBefore) {
                     if (!pendingSplit || result.isEmpty() || result.getLast().crypto != null)
                         throw RarCodec.bad("分卷順序無效");
                     File previous = result.removeLast();
                     if (!previous.entry.name().equals(name)) throw RarCodec.bad("分卷檔名不連續");
-                    finished = merge(previous, part);
+                    finished = merge(previous, part, true);
                 } else if (pendingSplit) throw RarCodec.bad("分卷順序無效");
                 pendingSplit = splitAfter;
                 if (!splitAfter) complete(finished, unknownSize);
@@ -370,6 +406,7 @@ final class RarArchiveReader implements ArchiveReader {
                     byte[] signature = new byte[SIGNATURE5.length];
                     file.readFully(signature);
                     if (!Arrays.equals(signature, SIGNATURE5)) throw RarCodec.bad("後續分卷簽名無效");
+                    volumeIndex++;
                     main = false;
                     continue;
                 }
@@ -385,7 +422,12 @@ final class RarArchiveReader implements ArchiveReader {
 
     private List<File> parse4() throws IOException {
         List<File> result = new ArrayList<>();
-        boolean main = false, encryptedHeaders = false, pendingSplit = false, needVolume = false;
+        boolean main = false,
+                encryptedHeaders = false,
+                pendingSplit = false,
+                needVolume = false,
+                volumeSet = false,
+                ended = false;
         while (file.getFilePointer() < file.length()) {
             ReadSupport.check(cancel);
             InputStream input = headerStream(null, encryptedHeaders);
@@ -410,6 +452,7 @@ final class RarArchiveReader implements ArchiveReader {
             if (type == 0x73) {
                 if (main) throw RarCodec.bad("重複主標頭");
                 main = true;
+                if ((flags & 1) != 0) volumeSet = true;
                 encryptedHeaders = (flags & 128) != 0;
             } else if (type == 0x72) {
                 // A volume marker after the first one starts the next volume.
@@ -460,19 +503,24 @@ final class RarArchiveReader implements ArchiveReader {
                                 (flags & 16) != 0,
                                 null,
                                 encryption,
-                                splitAfter ? new long[] {file.getFilePointer(), packed} : null);
+                                splitAfter ? new long[] {file.getFilePointer(), packed} : null,
+                                null);
                 File finished = part;
                 if (splitBefore) {
                     if (!pendingSplit || result.isEmpty() || dir) throw RarCodec.bad("分卷順序無效");
                     File previous = result.removeLast();
                     if (!previous.entry.name().equals(name)) throw RarCodec.bad("分卷檔名不連續");
-                    finished = merge(previous, part);
+                    finished = merge(previous, part, false);
                 } else if (pendingSplit) throw RarCodec.bad("分卷順序無效");
                 pendingSplit = splitAfter;
                 if (!splitAfter && !dir) complete(finished, false);
                 add(result, finished);
             } else if (type == 0x7b) {
-                if ((flags & 1) == 0) break;
+                if ((flags & 1) == 0) {
+                    ended = true;
+                    break;
+                }
+                volumeSet = true;
                 needVolume = true;
             } else if (type < 0x72 || type > 0x7a) throw RarCodec.bad("未知標頭類型");
             long next = ReadSupport.add(file.getFilePointer(), packed);
@@ -480,7 +528,8 @@ final class RarArchiveReader implements ArchiveReader {
             file.seek(next);
         }
         if (!main) throw RarCodec.bad("缺少主標頭");
-        if (needVolume || pendingSplit) throw RarCodec.bad("缺少後續分卷");
+        if (needVolume || pendingSplit || (volumeSet && !ended))
+            throw RarCodec.bad("缺少後續分卷或結束標頭");
         return result;
     }
 

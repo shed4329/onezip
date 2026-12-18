@@ -59,9 +59,9 @@ DEFLATE 每區塊最多 65535 bytes，保留前區塊最後 32 KiB 字典。先�
 
 - 壓縮：ZIP / 7z / TAR / GZIP / LZ4 / XZ / BZIP2 及支援的 TAR 組合、檔案和多個資料夾、中文名稱、空資料夾與空檔案、0–9等級。
 - 密碼壓縮：ZIP AES-256 與 7z AES-256（資料及檔名標頭皆加密，同一壓縮檔共用一組 salt 與金鑰、每個 folder 使用獨立隨機 IV，KDF 為 2^19 次）。密碼解壓：ZIP ZipCrypto／WinZip AES、7z AES；錯誤密碼或完整性驗證失敗時會盡力移除本次新建輸出；清理失敗時請檢查殘留檔案。
-- ZIP 寫入為 ZIP32：單一大小及整體偏移小於 `0xffffffff`、最多65534個項目；未提供 ZIP64。
+- ZIP 寫入支援 ZIP64：單檔達 4 GiB - 1 MiB（`0xFFF00000`）以上使用 ZIP64 本地標頭與 8 byte data descriptor（因寫入本地標頭時尚未得知壓縮後大小，預留 1 MiB 可避免接近 4 GiB 的不可壓縮檔溢位；此取捨下，落於 `0xFFF00000`–`0xFFFFFFFF` 區間且壓縮後仍小於 4 GiB 的項目需由 `ZipFile` 等中央目錄讀取器讀取，JDK 21 `ZipInputStream` 無法串流讀取）；項目數達 65535、中央目錄大小或偏移達 4 GiB 時寫入 ZIP64 結尾記錄與 locator。ZIP64 壓縮檔可瀏覽、解壓，但「編輯」（新增／刪除／取代）仍只支援 ZIP32。
 - 寫入器目前不保留來源時間戳、Unix權限或符號連結；壓縮輸入中的連結會明確拒絕。
-- ZIP64 讀寫已實作（編輯僅 ZIP32）。分卷：壓縮可輸出 `名稱.001`、`.002`…的原始切割卷（與 7-Zip 相容）；讀取支援任一原始切割卷、RAR `.partN.rar` 及 `.rar` + `.r00`… 卷組（未壓縮／壓縮資料皆可，加密 RAR 分卷會被拒絕）。讀取時先把各卷串接成私有暫存檔再交給既有讀取器，JVM 結束時刪除，因此需要與壓縮檔相同的暫存空間。ZIP 原生分卷（`.z01`）與自解壓包不支援。ZIP 解壓僅支援 STORE 與 DEFLATE，尚無 Deflate64、ZIP-LZMA、BZip2、Zstandard 等其他方法。
+- ZIP64 讀寫已實作（編輯僅 ZIP32）。分卷：壓縮可輸出 `名稱.001`、`.002`…的原始切割卷（與 7-Zip 相容）；讀取支援任一原始切割卷、RAR `.partN.rar` 及 `.rar` + `.r00`… 卷組（未壓縮／壓縮資料皆可；含加密標頭或跨卷加密檔案的 RAR 分卷會被拒絕）。讀取時先把各卷串接成私有暫存檔再交給既有讀取器，JVM 結束時刪除，因此需要與壓縮檔相同的暫存空間。ZIP 原生分卷（`.z01`）與自解壓包不支援。ZIP 解壓僅支援 STORE 與 DEFLATE，尚無 Deflate64、ZIP-LZMA、BZip2、Zstandard 等其他方法。
 - 7z 支援 solid 及壓縮／加密 header。尚不支援 BCJ2 多串流、ARM/ARM64 等其他 BCJ、PPMd、BZip2 或任意多輸入／輸出 coder graph；不會回退第三方引擎。不支援外部屬性串流及 anti-item。
 - 解析 header 上限 64 MiB、項目上限 1,000,000、LZMA 字典上限 256 MiB；7z AES 一般 KDF 上限為 2^24 次，另支援特殊 power=63 的直接 key 模式。超限會明確拒絕。解碼串流不會把整個檔案或 solid folder 載入記憶體。
 - RAR／RAR5 解壓已以純 Java 接入，支援 LZ、RAR4 PPMd、solid、標準篩選器與資料／標頭加密；分卷等限制見 [RAR.md](https://github.com/shed4329/onezip/blob/85c954ce87217ae909967b9b2ea5fab940b7ccdb/docs/RAR.md)。不提供 RAR 建立與舊版「透過原生引擎編輯7z」功能。舊 JNI／壓縮庫原型原始碼保留在倉庫供對照，但 Maven 明確排除，發行 JAR 不包含它們或第三方壓縮庫。

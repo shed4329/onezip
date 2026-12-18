@@ -13,13 +13,18 @@ import java.util.regex.Pattern;
  * Multi-volume archive sets. Raw numbered volumes ({@code name.7z.001, .002, ...}, as produced by
  * 7-Zip and by {@link #split}) and RAR volume sets ({@code name.part1.rar} or {@code name.rar,
  * .r00, .r01, ...}) are presented to the readers as one ordinary file. The volumes are joined
- * into a private temporary file that lives until the JVM exits and is reused while the volumes are
- * unchanged.
+ * into a private temporary file that lives until the JVM exits. A joined file is reused while the
+ * volumes look unchanged (names, sizes, modification times and a digest of the first and last
+ * bytes of every volume); it is never deleted earlier, because a running operation, including
+ * its worker readers, may still be reading it.
  */
 final class VolumeSet {
     private static final Pattern NUMBERED = Pattern.compile("(?i)^(.+)\\.(\\d{3,})$");
     private static final Pattern RAR_PART = Pattern.compile("(?i)^(.+)\\.part(\\d+)\\.rar$");
     private static final Pattern RAR_OLD = Pattern.compile("(?i)^(.+)\\.([rs])(\\d{2})$");
+
+    /** Old-style RAR names run .rar, .r00 ... .r99, .s00 ... .s99. */
+    private static final int OLD_RAR_VOLUMES = 200;
 
     private record Joined(Path file, List<String> signature) {}
 
@@ -44,11 +49,7 @@ final class VolumeSet {
         Matcher m = NUMBERED.matcher(name);
         if (m.matches() && ArchiveEngine.readableName(m.group(1))) {
             int width = m.group(2).length();
-            return join(
-                    directory,
-                    volumes(directory, m.group(1), "", width, 1),
-                    m.group(1),
-                    cancel);
+            return join(directory, volumes(directory, m.group(1), "", width, 1), m.group(1), cancel);
         }
         m = RAR_PART.matcher(name);
         if (m.matches()) {
@@ -60,34 +61,38 @@ final class VolumeSet {
                     cancel);
         }
         m = RAR_OLD.matcher(name);
-        if (m.matches()) return join(directory, oldRar(directory, m.group(1)), m.group(1) + ".rar", cancel);
-        String lower = name.toLowerCase(Locale.ROOT);
-        if (lower.endsWith(".rar")
-                && Files.isRegularFile(
-                        directory.resolve(name.substring(0, name.length() - 4) + ".r00"))) {
+        if (m.matches())
+            return join(directory, oldRar(directory, m.group(1), cancel), m.group(1) + ".rar", cancel);
+        if (name.toLowerCase(Locale.ROOT).endsWith(".rar")) {
             String base = name.substring(0, name.length() - 4);
-            return join(directory, oldRar(directory, base), name, cancel);
+            // Same case-insensitive lookup as when the set is opened from one of its .rNN volumes.
+            if (find(directory, base + ".r00") != null)
+                return join(directory, oldRar(directory, base, cancel), name, cancel);
         }
         return source;
     }
 
-    /** Old RAR naming: base.rar, base.r00 ... base.r99, base.s00 ... */
-    private static List<Path> oldRar(Path directory, String base) throws IOException {
+    /** Old RAR naming: base.rar, base.r00 ... base.r99, base.s00 ... base.s99. */
+    private static List<Path> oldRar(Path directory, String base, BooleanSupplier cancel)
+            throws IOException {
         Path first = find(directory, base + ".rar");
         if (first == null) throw new IOException("缺少第一分卷：" + base + ".rar");
         List<Path> result = new ArrayList<>(List.of(first));
-        for (int i = 0; ; i++) {
-            char letter = i < 100 ? 'r' : 's';
-            Path next = find(directory, String.format("%s.%c%02d", base, letter, i % 100));
+        for (int i = 0; i < OLD_RAR_VOLUMES; i++) {
+            ReadSupport.check(cancel);
+            Path next = find(directory, oldName(base, i));
             if (next == null) {
-                if (i + 1 < 400
-                        && find(directory, String.format("%s.%c%02d", base, (i + 1) < 100 ? 'r' : 's', (i + 1) % 100))
-                                != null)
-                    throw new IOException("缺少分卷：" + String.format("%s.%c%02d", base, letter, i % 100));
+                if (i + 1 < OLD_RAR_VOLUMES && find(directory, oldName(base, i + 1)) != null)
+                    throw new IOException("缺少分卷：" + oldName(base, i));
                 return result;
             }
             result.add(next);
         }
+        return result;
+    }
+
+    private static String oldName(String base, int index) {
+        return String.format(Locale.ROOT, "%s.%c%02d", base, index < 100 ? 'r' : 's', index % 100);
     }
 
     /** Case-insensitive lookup of one sibling file name. */
@@ -122,6 +127,19 @@ final class VolumeSet {
         }
     }
 
+    private static String fingerprint(Path volume, BooleanSupplier cancel) throws IOException {
+        Crc32 crc = new Crc32();
+        try (InputStream in = Files.newInputStream(volume)) {
+            byte[] buffer = new byte[1 << 20];
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                ReadSupport.check(cancel);
+                crc.update(buffer, 0, n);
+            }
+        }
+        return Long.toHexString(crc.value());
+    }
+
     private static synchronized Path join(
             Path directory, List<Path> volumes, String joinedName, BooleanSupplier cancel)
             throws IOException {
@@ -132,30 +150,32 @@ final class VolumeSet {
                             + "|"
                             + Files.size(volume)
                             + "|"
-                            + Files.getLastModifiedTime(volume).toMillis());
+                            + Files.getLastModifiedTime(volume).toMillis()
+                            + "|"
+                            + fingerprint(volume, cancel));
         Path key = volumes.getFirst().toAbsolutePath().normalize();
         Joined cached = CACHE.get(key);
         if (cached != null && cached.signature.equals(signature) && Files.isRegularFile(cached.file))
             return cached.file;
-        if (cached != null) {
-            Files.deleteIfExists(cached.file);
-            Files.deleteIfExists(cached.file.getParent());
-        }
+        // A superseded joined file is left in place: operations that already obtained it (and the
+        // worker readers they fork later) keep using it. All of them are removed at JVM exit.
         Path folder = Files.createTempDirectory("onezip-volumes-");
         Path target = folder.resolve(joinedName);
         folder.toFile().deleteOnExit();
         target.toFile().deleteOnExit();
         boolean done = false;
-        try (OutputStream out = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW)) {
-            byte[] buffer = new byte[1 << 20];
-            for (Path volume : volumes)
-                try (InputStream in = Files.newInputStream(volume)) {
-                    int n;
-                    while ((n = in.read(buffer)) != -1) {
-                        ReadSupport.check(cancel);
-                        out.write(buffer, 0, n);
+        try {
+            try (OutputStream out = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW)) {
+                byte[] buffer = new byte[1 << 20];
+                for (Path volume : volumes)
+                    try (InputStream in = Files.newInputStream(volume)) {
+                        int n;
+                        while ((n = in.read(buffer)) != -1) {
+                            ReadSupport.check(cancel);
+                            out.write(buffer, 0, n);
+                        }
                     }
-                }
+            }
             done = true;
         } finally {
             if (!done) {
@@ -168,10 +188,33 @@ final class VolumeSet {
     }
 
     /**
-     * Splits a finished archive into {@code archive.001, archive.002, ...} of at most {@code size}
-     * bytes and removes the single file. Existing volumes are never overwritten.
+     * Rejects an output name whose numbered namespace ({@code name.NNN}) already has any volume: a
+     * reader opening the new first volume would append a stale higher-numbered one. Nothing is
+     * removed.
      */
-    static List<Path> split(Path archive, long size, BooleanSupplier cancel) throws IOException {
+    static void requireNoVolumes(Path output) throws IOException {
+        Path absolute = output.toAbsolutePath().normalize();
+        if (absolute.getFileName() == null) return;
+        String prefix = absolute.getFileName().toString().toLowerCase(Locale.ROOT) + ".";
+        Path directory = absolute.getParent();
+        if (directory == null || !Files.isDirectory(directory)) return;
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
+            for (Path candidate : entries) {
+                String name = candidate.getFileName().toString().toLowerCase(Locale.ROOT);
+                if (name.startsWith(prefix) && name.substring(prefix.length()).matches("\\d{3,}"))
+                    throw new FileAlreadyExistsException(candidate.toString());
+            }
+        }
+    }
+
+    /**
+     * Splits a finished archive into {@code volumeBase.001, volumeBase.002, ...} of at most {@code
+     * size} bytes and then removes the single file. Existing volumes are never overwritten. If
+     * anything fails or the operation is cancelled before the single file has been removed, every
+     * volume written here is deleted again and the single file stays untouched.
+     */
+    static List<Path> split(Path archive, Path volumeBase, long size, BooleanSupplier cancel)
+            throws IOException {
         if (size < 64 * 1024) throw new IllegalArgumentException("分卷大小至少為 64 KiB");
         long total = Files.size(archive);
         long count = Math.max(1, Math.ceilDiv(total, size));
@@ -180,34 +223,38 @@ final class VolumeSet {
         List<Path> volumes = new ArrayList<>();
         for (long i = 1; i <= count; i++)
             volumes.add(
-                    archive.resolveSibling(
-                            archive.getFileName() + "." + String.format(Locale.ROOT, "%0" + width + "d", i)));
-        for (Path volume : volumes)
-            if (Files.exists(volume, LinkOption.NOFOLLOW_LINKS))
-                throw new FileAlreadyExistsException(volume.toString());
+                    volumeBase.resolveSibling(
+                            volumeBase.getFileName()
+                                    + "."
+                                    + String.format(Locale.ROOT, "%0" + width + "d", i)));
+        requireNoVolumes(volumeBase);
         List<Path> written = new ArrayList<>();
         boolean done = false;
-        try (InputStream in = Files.newInputStream(archive)) {
-            byte[] buffer = new byte[1 << 20];
-            for (Path volume : volumes) {
-                long remaining = Math.min(size, total);
-                total -= remaining;
-                try (OutputStream out = Files.newOutputStream(volume, StandardOpenOption.CREATE_NEW)) {
-                    written.add(volume);
-                    while (remaining > 0) {
-                        ReadSupport.check(cancel);
-                        int n = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
-                        if (n < 0) throw new IOException("來源檔案在分卷期間改變");
-                        out.write(buffer, 0, n);
-                        remaining -= n;
+        try {
+            try (InputStream in = Files.newInputStream(archive)) {
+                byte[] buffer = new byte[1 << 20];
+                for (Path volume : volumes) {
+                    long remaining = Math.min(size, total);
+                    total -= remaining;
+                    try (OutputStream out =
+                            Files.newOutputStream(volume, StandardOpenOption.CREATE_NEW)) {
+                        written.add(volume);
+                        while (remaining > 0) {
+                            ReadSupport.check(cancel);
+                            int n = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                            if (n < 0) throw new IOException("來源檔案在分卷期間改變");
+                            out.write(buffer, 0, n);
+                            remaining -= n;
+                        }
                     }
                 }
             }
+            ReadSupport.check(cancel);
+            Files.delete(archive);
             done = true;
         } finally {
             if (!done) for (Path volume : written) Files.deleteIfExists(volume);
         }
-        Files.delete(archive);
         return List.copyOf(volumes);
     }
 }
