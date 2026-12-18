@@ -571,10 +571,9 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     static final class PreparedDrag {
         private final Path archive;
         private final List<Path> members;
-        private final Set<String> memberNames;
         private final List<String> memberMetadata;
         private final java.nio.file.WatchService watcher;
-        private final java.nio.file.WatchKey watchKey;
+        private final Map<java.nio.file.WatchKey, Set<String>> watchedKeys;
         private final List<String> names;
         private final Path root;
         private final List<java.io.File> files;
@@ -586,20 +585,15 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                 List<Path> members,
                 List<String> memberMetadata,
                 java.nio.file.WatchService watcher,
-                java.nio.file.WatchKey watchKey,
+                Map<java.nio.file.WatchKey, Set<String>> watchedKeys,
                 List<String> names,
                 Path root,
                 List<java.io.File> files) {
             this.archive = archive;
             this.members = List.copyOf(members);
-            Set<String> lower = new HashSet<>();
-            for (Path m : members)
-                if (m.getFileName() != null)
-                    lower.add(m.getFileName().toString().toLowerCase(Locale.ROOT));
-            this.memberNames = Set.copyOf(lower);
             this.memberMetadata = List.copyOf(memberMetadata);
             this.watcher = watcher;
-            this.watchKey = watchKey;
+            this.watchedKeys = watchedKeys;
             this.names = List.copyOf(names);
             this.root = root;
             this.files = List.copyOf(files);
@@ -618,24 +612,42 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
             List<Path> members =
                     cn.shed4329.onezip.engine.ArchiveEntryExport.archiveMembers(archive, cancelled);
             if (members.isEmpty()) throw new java.io.IOException("Archive file no longer exists");
-            Path parent = members.getFirst().getParent();
+            // Watch both the alias path and its resolved real target (for cross-directory symlinks).
+            Map<Path, Set<String>> directories = new LinkedHashMap<>();
+            List<Path> tracked = new ArrayList<>();
+            for (Path m : members) {
+                Path normalized = m.toAbsolutePath().normalize();
+                addWatchTarget(directories, tracked, normalized);
+                Path real = normalized.toRealPath();
+                if (!real.equals(normalized)) addWatchTarget(directories, tracked, real);
+            }
             java.nio.file.WatchService watcher = null;
-            java.nio.file.WatchKey key = null;
+            Map<java.nio.file.WatchKey, Set<String>> keys = new LinkedHashMap<>();
             try {
-                if (parent != null && java.nio.file.Files.isDirectory(parent)) {
-                    watcher = parent.getFileSystem().newWatchService();
-                    key =
-                            parent.register(
-                                    watcher,
-                                    java.nio.file.StandardWatchEventKinds.ENTRY_CREATE,
-                                    java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY,
-                                    java.nio.file.StandardWatchEventKinds.ENTRY_DELETE);
+                if (!directories.isEmpty()) {
+                    watcher =
+                            directories
+                                    .keySet()
+                                    .iterator()
+                                    .next()
+                                    .getFileSystem()
+                                    .newWatchService();
+                    for (var entry : directories.entrySet()) {
+                        java.nio.file.WatchKey key =
+                                entry.getKey()
+                                        .register(
+                                                watcher,
+                                                java.nio.file.StandardWatchEventKinds.ENTRY_CREATE,
+                                                java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY,
+                                                java.nio.file.StandardWatchEventKinds.ENTRY_DELETE);
+                        keys.put(key, Set.copyOf(entry.getValue()));
+                    }
                 }
-                List<String> metadata = snapshotMetadata(members);
+                List<String> metadata = snapshotMetadata(tracked);
                 List<java.io.File> files =
                         exportBatch(archive, items, root, charset, password, cancelled, limit);
                 List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
-                return new PreparedDrag(archive, members, metadata, watcher, key, names, root, files);
+                return new PreparedDrag(archive, tracked, metadata, watcher, keys, names, root, files);
             } catch (java.io.IOException | RuntimeException | Error failure) {
                 if (watcher != null) {
                     try {
@@ -646,6 +658,18 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                 }
                 throw failure;
             }
+        }
+
+        private static void addWatchTarget(
+                Map<Path, Set<String>> directories, List<Path> tracked, Path file) {
+            tracked.add(file);
+            Path parent = file.getParent();
+            if (parent != null
+                    && java.nio.file.Files.isDirectory(parent)
+                    && file.getFileName() != null)
+                directories
+                        .computeIfAbsent(parent, k -> new HashSet<>())
+                        .add(file.getFileName().toString().toLowerCase(Locale.ROOT));
         }
 
         private static List<String> snapshotMetadata(List<Path> members) throws java.io.IOException {
@@ -677,27 +701,35 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                     || !archive.equals(currentArchive)
                     || !names.equals(currentNames)
                     || !files.stream().allMatch(java.io.File::isFile)) return false;
-            if (watcher == null || watchKey == null || !watchKey.isValid()) {
+            if (watcher == null || watchedKeys.isEmpty()) {
                 invalidated = true;
                 return false;
             }
             while (watcher.poll() != null) {}
-            for (java.nio.file.WatchEvent<?> event : watchKey.pollEvents()) {
-                if (event.kind() == java.nio.file.StandardWatchEventKinds.OVERFLOW) {
+            for (var entry : watchedKeys.entrySet()) {
+                java.nio.file.WatchKey key = entry.getKey();
+                Set<String> namesInDir = entry.getValue();
+                if (!key.isValid()) {
                     invalidated = true;
                     return false;
                 }
-                if (event.context() instanceof Path changed && changed.getFileName() != null) {
-                    if (memberNames.contains(
-                            changed.getFileName().toString().toLowerCase(Locale.ROOT))) {
+                for (java.nio.file.WatchEvent<?> event : key.pollEvents()) {
+                    if (event.kind() == java.nio.file.StandardWatchEventKinds.OVERFLOW) {
                         invalidated = true;
                         return false;
                     }
+                    if (event.context() instanceof Path changed && changed.getFileName() != null) {
+                        if (namesInDir.contains(
+                                changed.getFileName().toString().toLowerCase(Locale.ROOT))) {
+                            invalidated = true;
+                            return false;
+                        }
+                    }
                 }
-            }
-            if (!watchKey.reset()) {
-                invalidated = true;
-                return false;
+                if (!key.reset()) {
+                    invalidated = true;
+                    return false;
+                }
             }
             try {
                 if (!memberMetadata.equals(snapshotMetadata(members))) {

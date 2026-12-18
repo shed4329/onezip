@@ -201,4 +201,45 @@ class FileManagerTest {
         delivered.deleteQuietly();
         assertFalse(Files.exists(root2));
     }
+
+    @Test void preparedDragInvalidatesWhenCrossDirectorySymlinkTargetChanges() throws Exception {
+        Path realDir = Files.createDirectory(temp.resolve("real"));
+        Path linkDir = Files.createDirectory(temp.resolve("links"));
+        Path src1 = Files.createDirectory(temp.resolve("s1"));
+        Path src2 = Files.createDirectory(temp.resolve("s2"));
+        Files.writeString(src1.resolve("a.txt"), "symlink-one-1111");
+        Files.writeString(src2.resolve("a.txt"), "symlink-two-2222");
+        Path realZip = realDir.resolve("source.zip");
+        Path replacement = temp.resolve("sym-replacement.zip");
+        new ArchiveEngine()
+                .compress(List.of(src1.resolve("a.txt")), realZip, ArchiveEngine.Format.ZIP, 0, null, null, null, 1);
+        new ArchiveEngine()
+                .compress(List.of(src2.resolve("a.txt")), replacement, ArchiveEngine.Format.ZIP, 0, null, null, null, 1);
+        Path linkZip = linkDir.resolve("live.zip");
+        try {
+            Files.createSymbolicLink(linkZip, realZip);
+        } catch (UnsupportedOperationException | IOException noSymlinkPrivilege) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(
+                    false, "Symbolic links unavailable: " + noSymlinkPrivilege.getMessage());
+        }
+
+        List<ArchiveEngine.ArchiveItem> items = new ArchiveEngine().list(linkZip, null, null);
+        List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
+        Path root = Files.createTempDirectory(temp, "drag-symlink-");
+        var prepared =
+                ZipEntryPreview.PreparedDrag.prepare(
+                        linkZip, items, root, StandardCharsets.UTF_8, new char[0], null, 64L * 1024 * 1024);
+        assertTrue(prepared.matches(linkZip, names));
+
+        // Update the real target in realDir with same size and mtime; links/ stays untouched.
+        var mtime = Files.getLastModifiedTime(realZip);
+        byte[] nextBytes = Files.readAllBytes(replacement);
+        assertEquals(Files.size(realZip), nextBytes.length);
+        Files.write(realZip, nextBytes);
+        Files.setLastModifiedTime(realZip, mtime);
+        assertTrue(waitUntilInvalid(prepared, linkZip, names));
+
+        prepared.deleteIfUndelivered();
+        assertFalse(Files.exists(root));
+    }
 }
