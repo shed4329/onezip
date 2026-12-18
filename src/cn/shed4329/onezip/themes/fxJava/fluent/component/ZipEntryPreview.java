@@ -561,13 +561,40 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     private static final long DRAG_LIMIT = 64L * 1024 * 1024;
     private static final int DRAG_FILES = 50;
 
-    /** Prepared temporary files for drag-out, tied to the archive's content stamp. */
-    record PreparedDrag(
-            Path archive,
-            String stamp,
-            List<String> names,
-            Path root,
-            List<java.io.File> files) {
+    /**
+     * Prepared temporary files for drag-out, tied to the archive's full content stamp and delivery
+     * state. Undelivered batches are deleted immediately when replaced, reset or closed; delivered
+     * batches stay alive until JVM exit so external drop targets can finish copying them.
+     */
+    static final class PreparedDrag {
+        private final Path archive;
+        private final String stamp;
+        private final List<String> names;
+        private final Path root;
+        private final List<java.io.File> files;
+        private boolean delivered;
+
+        PreparedDrag(
+                Path archive,
+                String stamp,
+                List<String> names,
+                Path root,
+                List<java.io.File> files) {
+            this.archive = archive;
+            this.stamp = stamp;
+            this.names = List.copyOf(names);
+            this.root = root;
+            this.files = List.copyOf(files);
+        }
+
+        List<java.io.File> files() {
+            return files;
+        }
+
+        void markDelivered() {
+            delivered = true;
+        }
+
         boolean matches(Path currentArchive, List<String> currentNames) {
             if (!archive.equals(currentArchive)
                     || !names.equals(currentNames)
@@ -580,6 +607,10 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
             } catch (java.io.IOException unreadable) {
                 return false;
             }
+        }
+
+        void deleteIfUndelivered() {
+            if (!delivered) deleteQuietly();
         }
 
         void deleteQuietly() {
@@ -597,6 +628,11 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
             } catch (java.io.IOException ignored) {
             }
         }
+    }
+
+    private void replacePreparedDrag(PreparedDrag next) {
+        if (preparedDrag != null && preparedDrag != next) preparedDrag.deleteIfUndelivered();
+        preparedDrag = next;
     }
 
     private static void dispose(java.util.concurrent.atomic.AtomicReference<PreparedDrag> holder) {
@@ -690,6 +726,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                     new javafx.scene.input.ClipboardContent();
             content.putFiles(preparedDrag.files());
             board.setContent(content);
+            preparedDrag.markDelivered();
             event.consume();
             return;
         }
@@ -753,7 +790,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                     dragTask = null;
                     dragBusy = false;
                     updateCancelVisible();
-                    preparedDrag = produced.getAndSet(null);
+                    replacePreparedDrag(produced.getAndSet(null));
                     if (preparedDrag != null) status.setText(t("archive.dragReady"));
                 });
         task.setOnFailed(
@@ -789,7 +826,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         dragTask = null;
         dragBusy = false;
         updateCancelVisible();
-        preparedDrag = null;
+        replacePreparedDrag(null);
     }
 
     private void open(ArchiveEngine.ArchiveItem item) {

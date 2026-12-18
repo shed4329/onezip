@@ -141,32 +141,48 @@ final class VolumeSet {
         }
     }
 
-    /** Fast content stamp for UI freshness checks (full CRC32 up to 32 MiB; sampled above). */
-    static String quickStamp(Path path) throws IOException {
-        if (path == null || !Files.isRegularFile(path)) return "";
-        long size = Files.size(path);
-        long mtime = Files.getLastModifiedTime(path).toMillis();
-        Crc32 crc = new Crc32();
-        if (size <= 32L * 1024 * 1024) {
-            try (InputStream in = Files.newInputStream(path)) {
-                byte[] buffer = new byte[65536];
-                int n;
-                while ((n = in.read(buffer)) != -1) crc.update(buffer, 0, n);
-            }
-        } else {
-            int sample = 16 * 1024;
-            try (java.nio.channels.SeekableByteChannel ch = Files.newByteChannel(path)) {
-                java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(sample);
-                for (long pos :
-                        new long[] {0, Math.max(0, size / 2 - sample / 2), Math.max(0, size - sample)}) {
-                    buf.clear();
-                    ch.position(pos);
-                    while (buf.hasRemaining() && ch.read(buf) > 0) {}
-                    crc.update(buf.array(), 0, buf.position());
-                }
-            }
+    /** Discovers all volumes belonging to {@code source}, or returns a singleton for ordinary files. */
+    private static List<Path> members(Path source, BooleanSupplier cancel) throws IOException {
+        Path absolute = source.toAbsolutePath().normalize();
+        String name = absolute.getFileName().toString();
+        Path directory = absolute.getParent();
+        Matcher m = NUMBERED.matcher(name);
+        if (m.matches() && ArchiveEngine.readableName(m.group(1))) {
+            int width = m.group(2).length();
+            return volumes(directory, m.group(1), "", 3, width, 1);
         }
-        return size + "|" + mtime + "|" + Long.toHexString(crc.value());
+        m = RAR_PART.matcher(name);
+        if (m.matches()) {
+            int width = m.group(2).length();
+            return volumes(directory, m.group(1) + ".part", ".rar", 1, width, 1);
+        }
+        m = RAR_OLD.matcher(name);
+        if (m.matches()) return oldRar(directory, m.group(1), cancel);
+        if (name.toLowerCase(Locale.ROOT).endsWith(".rar")) {
+            String base = name.substring(0, name.length() - 4);
+            // Same case-insensitive lookup as when the set is opened from one of its .rNN volumes.
+            if (find(directory, base + ".r00") != null) return oldRar(directory, base, cancel);
+        }
+        return List.of(absolute);
+    }
+
+    /** Full content stamp covering every member of a single archive or volume set (no sampling). */
+    static String contentStamp(Path path) throws IOException {
+        if (path == null || path.getFileName() == null || !Files.isRegularFile(path)) return "";
+        List<Path> files = members(path, null);
+        StringBuilder out = new StringBuilder();
+        for (Path member : files) {
+            if (!Files.isRegularFile(member)) return "";
+            out.append(member.toAbsolutePath())
+                    .append('|')
+                    .append(Files.size(member))
+                    .append('|')
+                    .append(Files.getLastModifiedTime(member).toMillis())
+                    .append('|')
+                    .append(fingerprint(member, null))
+                    .append('\n');
+        }
+        return out.toString();
     }
 
     private static String fingerprint(Path volume, BooleanSupplier cancel) throws IOException {

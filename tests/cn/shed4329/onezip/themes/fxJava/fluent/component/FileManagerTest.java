@@ -108,4 +108,92 @@ class FileManagerTest {
         prepared.deleteQuietly();
         assertFalse(Files.exists(root));
     }
+
+    @Test void preparedDragInvalidatesWhenContinuationVolumeChanges() throws Exception {
+        Path src = Files.createDirectory(temp.resolve("vsrc"));
+        byte[] payload = new byte[160_000];
+        java.util.Arrays.fill(payload, (byte) 'X');
+        Files.write(src.resolve("f.bin"), payload);
+        Path dir = Files.createDirectory(temp.resolve("vtar"));
+        Path first =
+                new ArchiveEngine()
+                        .compress(
+                                List.of(src.resolve("f.bin")),
+                                dir.resolve("s.tar"),
+                                ArchiveEngine.Format.TAR,
+                                0,
+                                null,
+                                null,
+                                null,
+                                1,
+                                "",
+                                80_000);
+        assertEquals("s.tar.001", first.getFileName().toString());
+        Path second = dir.resolve("s.tar.002");
+        assertTrue(Files.isRegularFile(second));
+
+        List<ArchiveEngine.ArchiveItem> items = new ArchiveEngine().list(first, null, null);
+        List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
+        String stamp = cn.shed4329.onezip.engine.ArchiveEntryExport.contentStamp(first);
+        Path root = Files.createTempDirectory(temp, "drag-vol-");
+        var files =
+                ZipEntryPreview.exportBatch(
+                        first, items, root, StandardCharsets.UTF_8, new char[0], null, 64L * 1024 * 1024);
+        var prepared = new ZipEntryPreview.PreparedDrag(first, stamp, names, root, files);
+        assertTrue(prepared.matches(first, names));
+
+        // Leave .001 untouched; mutate only a payload byte in .002 with preserved size and mtime.
+        var mtime = Files.getLastModifiedTime(second);
+        byte[] part2 = Files.readAllBytes(second);
+        part2[100] = 'Y';
+        Files.write(second, part2);
+        Files.setLastModifiedTime(second, mtime);
+        assertFalse(prepared.matches(first, names));
+
+        prepared.deleteIfUndelivered();
+        assertFalse(Files.exists(root));
+    }
+
+    @Test void preparedDragInvalidatesWhenLargeTarChangesAtUnsampledOffset() throws Exception {
+        Path src = Files.createDirectory(temp.resolve("lsrc"));
+        byte[] payload = new byte[40 * 1024 * 1024];
+        Files.write(src.resolve("big.bin"), payload);
+        Path tar = temp.resolve("large.tar");
+        new ArchiveEngine()
+                .compress(List.of(src.resolve("big.bin")), tar, ArchiveEngine.Format.TAR, 0, null, null, null, 1);
+
+        List<ArchiveEngine.ArchiveItem> items = new ArchiveEngine().list(tar, null, null);
+        List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
+        String stamp = cn.shed4329.onezip.engine.ArchiveEntryExport.contentStamp(tar);
+        Path root = Files.createTempDirectory(temp, "drag-large-");
+        var files =
+                ZipEntryPreview.exportBatch(
+                        tar, items, root, StandardCharsets.UTF_8, new char[0], null, 64L * 1024 * 1024);
+        var prepared = new ZipEntryPreview.PreparedDrag(tar, stamp, names, root, files);
+        assertTrue(prepared.matches(tar, names));
+
+        // Mutate one byte at ~1 MiB (outside head/mid/tail samples) while preserving size and mtime.
+        var mtime = Files.getLastModifiedTime(tar);
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(tar.toFile(), "rw")) {
+            raf.seek(1024 * 1024 + 512);
+            raf.write(0x42);
+        }
+        Files.setLastModifiedTime(tar, mtime);
+        assertFalse(prepared.matches(tar, names));
+
+        // Undelivered batch is cleaned up; a delivered batch is kept for the external drop target.
+        prepared.deleteIfUndelivered();
+        assertFalse(Files.exists(root));
+
+        Path root2 = Files.createTempDirectory(temp, "drag-delivered-");
+        var files2 =
+                ZipEntryPreview.exportBatch(
+                        tar, items, root2, StandardCharsets.UTF_8, new char[0], null, 64L * 1024 * 1024);
+        var delivered = new ZipEntryPreview.PreparedDrag(tar, stamp, names, root2, files2);
+        delivered.markDelivered();
+        delivered.deleteIfUndelivered();
+        assertTrue(Files.exists(root2));
+        delivered.deleteQuietly();
+        assertFalse(Files.exists(root2));
+    }
 }

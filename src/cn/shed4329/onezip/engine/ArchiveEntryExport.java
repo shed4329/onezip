@@ -30,15 +30,16 @@ public final class ArchiveEntryExport {
     }
 
     /**
-     * Returns a content stamp for {@code archive} so UI caches detect in-place replacements even
-     * when file size and modification timestamp stay identical.
+     * Returns a full content stamp for {@code archive} (including all members when it belongs to a
+     * volume set) so UI caches detect in-place replacements even when file size and modification
+     * timestamp stay identical.
      *
-     * @param archive archive path
-     * @return opaque stamp string, or empty if the file does not exist
+     * @param archive archive path (single file or any volume of a set)
+     * @return opaque stamp string, or empty if the archive does not exist
      * @throws IOException if reading file metadata or bytes fails
      */
     public static String contentStamp(Path archive) throws IOException {
-        return VolumeSet.quickStamp(archive);
+        return VolumeSet.contentStamp(archive);
     }
 
     /** Uses the default interactive size limit; see the explicit-limit overload. */
