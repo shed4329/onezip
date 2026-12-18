@@ -39,6 +39,7 @@ public final class MainWindowController implements AutoCloseable {
     @FXML private Spinner<Integer> compressionThreads;
     @FXML private PasswordField compressionPassword;
     @FXML private TextArea compressionComment;
+    @FXML private TextField compressionVolume;
     @FXML private TextField compressionName, compressionLocation;
     @FXML private Label compressionExtension;
     @FXML private GridPane compressionPanels;
@@ -196,7 +197,7 @@ public final class MainWindowController implements AutoCloseable {
                         ? old
                         : compressionLevel.getItems().getFirst());
         compressionLevel.setDisable(format.equals("TAR"));
-        compressionPassword.setDisable(!format.equals("ZIP"));
+        compressionPassword.setDisable(!format.equals("ZIP") && !format.equals("7z"));
         if (compressionPassword.isDisabled()) compressionPassword.clear();
         compressionValidation.setText("");
         compressionComment.setDisable(!format.equals("ZIP"));
@@ -301,6 +302,19 @@ public final class MainWindowController implements AutoCloseable {
             compressionValidation.setText(t("validation.zipDescription"));
             return null;
         }
+        long volumeSize = 0;
+        String volumeText =
+                compressionVolume.getText() == null ? "" : compressionVolume.getText().trim();
+        if (!volumeText.isEmpty()) {
+            try {
+                long megabytes = Long.parseLong(volumeText);
+                if (megabytes < 1 || megabytes > 1_000_000) throw new NumberFormatException();
+                volumeSize = megabytes * 1024 * 1024;
+            } catch (NumberFormatException invalid) {
+                compressionValidation.setText(t("validation.volumeSize"));
+                return null;
+            }
+        }
         int level =
                 new int[] {5, 3, 1, 9, 0}[compressionLevel.getSelectionModel().getSelectedIndex()];
         char[] password =
@@ -316,7 +330,8 @@ public final class MainWindowController implements AutoCloseable {
                             level,
                             password,
                             compressionThreads.getValue(),
-                            archiveComment);
+                            archiveComment,
+                            volumeSize);
             compressionPassword.clear();
             return ArchiveDialogs.showProgress(
                     owner(), task, t("task.compressPrefix") + output.getFileName(), darkMode);
@@ -425,7 +440,9 @@ public final class MainWindowController implements AutoCloseable {
                                 "*.bz2",
                                 "*.bzip2",
                                 "*.tbz",
-                                "*.tbz2"));
+                                "*.tbz2",
+                                "*.001",
+                                "*.r00"));
         File file = chooser.showOpenDialog(owner());
         if (file != null) selectArchive(file.toPath());
     }

@@ -17,27 +17,13 @@ import java.util.function.Consumer;
  * Opens bounded, temporary document copies. Edits never replace archive contents. FX-thread owner.
  */
 final class ArchiveDocumentOpener implements AutoCloseable {
-    private static final Set<String> EXTENSIONS =
+    /** Types that run code when opened by the shell; these must be extracted deliberately. */
+    private static final Set<String> BLOCKED_EXTENSIONS =
             Set.of(
-                    "txt",
-                    "md",
-                    "log",
-                    "csv",
-                    "json",
-                    "xml",
-                    "yaml",
-                    "yml",
-                    "ini",
-                    "properties",
-                    "jpg",
-                    "jpeg",
-                    "png",
-                    "gif",
-                    "bmp",
-                    "webp",
-                    "tif",
-                    "tiff",
-                    "ico");
+                    "exe", "com", "scr", "pif", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe",
+                    "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "scf", "msi", "msp", "msix",
+                    "appx", "reg", "inf", "cpl", "dll", "sys", "jar", "application", "gadget",
+                    "sh", "command", "app", "py", "pyw", "pyc");
 
     @FunctionalInterface
     interface DocumentLauncher {
@@ -61,11 +47,17 @@ final class ArchiveDocumentOpener implements AutoCloseable {
         this.launcher = launcher;
     }
 
+    /** Any file with a non-executable extension opens in the system default application. */
     static boolean supported(String name) {
-        int dot = name.lastIndexOf('.');
-        return dot >= 0 && EXTENSIONS.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT));
+        String leaf = name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1);
+        // Windows ignores trailing dots and spaces, so "run.bat. " still launches a batch file.
+        int end = leaf.length();
+        while (end > 0 && (leaf.charAt(end - 1) == '.' || leaf.charAt(end - 1) == ' ')) end--;
+        leaf = leaf.substring(0, end);
+        int dot = leaf.lastIndexOf('.');
+        if (dot <= 0 || dot == leaf.length() - 1) return false;
+        return !BLOCKED_EXTENSIONS.contains(leaf.substring(dot + 1).toLowerCase(Locale.ROOT));
     }
-
     void open(Path archive, ArchiveEngine.ArchiveItem item, Charset charset, char[] password) {
         if (closed || current != null) return;
         if (!supported(item.name())) {

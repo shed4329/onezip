@@ -23,6 +23,7 @@ public final class ArchiveTask extends Task<Path> {
     private volatile long totalBytes;
     private volatile int fileIndex, fileCount;
     private String compressionComment = "";
+    private long volumeSize;
     private boolean smartExtraction;
     private boolean expandTar = true;
 
@@ -36,6 +37,7 @@ public final class ArchiveTask extends Task<Path> {
     }
 
     private volatile Path resolvedDestination;
+    private volatile Path resolvedArchive;
 
     public int fileIndex() {
         return fileIndex;
@@ -71,7 +73,7 @@ public final class ArchiveTask extends Task<Path> {
                 ? null
                 : destination != null
                         ? resolvedDestination != null ? resolvedDestination : destination
-                        : archive;
+                        : resolvedArchive != null ? resolvedArchive : archive;
     }
 
     public String operationLabel() {
@@ -164,6 +166,23 @@ public final class ArchiveTask extends Task<Path> {
             String comment) {
         var task = compress(sources, output, format, level, password, threads);
         task.compressionComment = java.util.Objects.requireNonNull(comment);
+        return task;
+    }
+
+    /** Compression that splits the finished archive into .001, .002 ... volumes (0 = no split). */
+    public static ArchiveTask compress(
+            List<Path> sources,
+            Path output,
+            ArchiveEngine.Format format,
+            int level,
+            char[] password,
+            int threads,
+            String comment,
+            long volumeSize) {
+        if (volumeSize != 0 && volumeSize < 64 * 1024)
+            throw new IllegalArgumentException(t("validation.volumeSize"));
+        var task = compress(sources, output, format, level, password, threads, comment);
+        task.volumeSize = volumeSize;
         return task;
     }
 
@@ -290,7 +309,9 @@ public final class ArchiveTask extends Task<Path> {
                                         this::isCancelled,
                                         observer,
                                         threads,
-                                        compressionComment);
+                                        compressionComment,
+                                        volumeSize);
+            if (destination == null) resolvedArchive = result;
             fileIndex = fileCount;
             updateProgress(1, 1);
             return result;

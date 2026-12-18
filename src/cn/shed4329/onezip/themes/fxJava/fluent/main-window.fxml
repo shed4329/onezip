@@ -80,6 +80,8 @@
                             <ChoiceBox fx:id="compressionLevel" id="compression-level" maxWidth="Infinity"/>
                             <Label text="%threads.label"/>
                             <Spinner fx:id="compressionThreads" id="compression-threads" editable="false" maxWidth="Infinity"/>
+                            <Label text="%compress.volume"/>
+                            <TextField fx:id="compressionVolume" id="compression-volume" promptText="%compress.volumeHint" maxWidth="Infinity"/>
                             <Label text="%compress.description"/>
                             <TextArea fx:id="compressionComment" id="compression-comment" promptText="%compress.descriptionHint" prefRowCount="8" minHeight="160" prefHeight="180" wrapText="true" VBox.vgrow="ALWAYS"/>
                         </VBox></content>
