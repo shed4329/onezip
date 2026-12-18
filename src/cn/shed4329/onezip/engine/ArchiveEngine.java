@@ -155,11 +155,12 @@ public final class ArchiveEngine {
 
     /**
      * Like {@link #compress(List, Path, Format, int, char[], BooleanSupplier, Progress, int,
-     * String)}, then splits the finished archive into raw numbered volumes {@code output.001,
-     * output.002, ...} of at most {@code volumeSize} bytes (the layout 7-Zip joins and reads).
+     * String, long)}, without splitting the archive. Use the 10-argument overload with {@code
+     * volumeSize} to create raw numbered volumes {@code output.001, output.002, ...}.
      *
-     * @param volumeSize volume size in bytes (at least 64 KiB), or 0 for a single file
-     * @return the output path when {@code volumeSize} is 0, otherwise the first volume
+     * @return normalized absolute path of the published archive
+     * @throws IOException when validation, encoding or publication fails
+     * @throws IllegalArgumentException for an invalid level or worker count
      */
     public Path compress(
             List<Path> sources,

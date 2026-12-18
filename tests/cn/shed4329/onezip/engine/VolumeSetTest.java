@@ -544,4 +544,26 @@ class VolumeSetTest {
         new ArchiveEngine().extract(first1, out2, null, null, null);
         assertArrayEquals(content2, Files.readAllBytes(out2.resolve("f.bin")));
     }
+
+    @Test
+    void openingVolumeAcrossDigitBoundaryFindsFirstVolume() throws Exception {
+        // 10 RAR5 volumes: part1.rar ... part9.rar (width 1), part10.rar (width 2).
+        Path dir = Files.createDirectory(temp.resolve("digit-boundary"));
+        Map<String, byte[]> expected = new LinkedHashMap<>();
+        for (int i = 0; i < 10; i++) {
+            String name = "f" + i + ".bin";
+            byte[] payload = data(500 + i, 200 + i);
+            expected.put(name, payload);
+            Files.write(
+                    dir.resolve("ten.part" + (i + 1) + ".rar"),
+                    volume5(
+                            List.of(new Part(name, payload, false, false, payload.length, crc(payload))),
+                            i,
+                            i == 9));
+        }
+        Path out = temp.resolve("digit-boundary-out");
+        new ArchiveEngine().extract(dir.resolve("ten.part10.rar"), out, null, null, null);
+        for (var e : expected.entrySet())
+            assertArrayEquals(e.getValue(), Files.readAllBytes(out.resolve(e.getKey())));
+    }
 }

@@ -65,10 +65,8 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                     },
                     new ThreadPoolExecutor.DiscardOldestPolicy());
     private Task<Listing> current;
-    private Task<List<java.io.File>> dragTask;
-    private Path preparedArchive;
-    private List<String> preparedNames;
-    private List<java.io.File> preparedFiles;
+    private Task<PreparedDrag> dragTask;
+    private PreparedDrag preparedDrag;
     private boolean documentBusy, dragBusy;
     private Path selected;
     private boolean closed;
@@ -563,10 +561,54 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     private static final long DRAG_LIMIT = 64L * 1024 * 1024;
     private static final int DRAG_FILES = 50;
 
+    /** Prepared temporary files for drag-out, tied to the archive's content stamp. */
+    record PreparedDrag(
+            Path archive,
+            String stamp,
+            List<String> names,
+            Path root,
+            List<java.io.File> files) {
+        boolean matches(Path currentArchive, List<String> currentNames) {
+            if (!archive.equals(currentArchive)
+                    || !names.equals(currentNames)
+                    || !files.stream().allMatch(java.io.File::isFile)) return false;
+            try {
+                return !stamp.isEmpty()
+                        && stamp.equals(
+                                cn.shed4329.onezip.engine.ArchiveEntryExport.contentStamp(
+                                        currentArchive));
+            } catch (java.io.IOException unreadable) {
+                return false;
+            }
+        }
+
+        void deleteQuietly() {
+            for (int i = files.size() - 1; i >= 0; i--) {
+                Path file = files.get(i).toPath();
+                try {
+                    java.nio.file.Files.deleteIfExists(file);
+                    if (file.getParent() != null && !file.getParent().equals(root))
+                        java.nio.file.Files.deleteIfExists(file.getParent());
+                } catch (java.io.IOException ignored) {
+                }
+            }
+            try {
+                java.nio.file.Files.deleteIfExists(root);
+            } catch (java.io.IOException ignored) {
+            }
+        }
+    }
+
+    private static void dispose(java.util.concurrent.atomic.AtomicReference<PreparedDrag> holder) {
+        PreparedDrag batch = holder.getAndSet(null);
+        if (batch != null) batch.deleteQuietly();
+    }
+
     /**
-     * Exports a batch of archive files into numbered subdirectories of {@code root}. On any error
-     * or cancellation before the whole batch completes, every file and directory created here (as
-     * well as {@code root}) is removed immediately.
+     * Exports a batch of archive files into numbered subdirectories of {@code root}. Volume sets
+     * are resolved once for the entire batch. On any error or cancellation before the whole batch
+     * completes, every file and directory created here (as well as {@code root}) is removed
+     * immediately.
      */
     static List<java.io.File> exportBatch(
             Path archive,
@@ -581,13 +623,15 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         List<Path> createdFolders = new ArrayList<>();
         List<java.io.File> result = new ArrayList<>();
         try {
+            Path resolved =
+                    cn.shed4329.onezip.engine.ArchiveEntryExport.resolveArchive(archive, cancelled);
             for (ArchiveEngine.ArchiveItem item : items) {
                 if (cancelled != null && cancelled.getAsBoolean())
                     throw new java.io.IOException("已取消");
                 Path folder = root.resolve(Integer.toString(result.size()));
                 Path file =
                         cn.shed4329.onezip.engine.ArchiveEntryExport.export(
-                                archive, item, folder, charset, password, cancelled, limit);
+                                resolved, item, folder, charset, password, cancelled, limit);
                 createdFolders.add(folder);
                 createdFiles.add(file);
                 result.add(file.toFile());
@@ -621,8 +665,9 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
 
     /**
      * Dragging selected files out of the table: if the selection has already been prepared in the
-     * background, hand the temporary copies to the Dragboard immediately; otherwise start a
-     * cancellable background export so the FX thread never blocks on solid archives.
+     * background for the current archive content, hand the temporary copies to the Dragboard
+     * immediately; otherwise start a cancellable background export so the FX thread never blocks on
+     * solid archives.
      */
     private void dragOut(javafx.scene.input.MouseEvent event) {
         if (closed || selected == null || directory == null || !event.isPrimaryButtonDown()) return;
@@ -638,15 +683,12 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
             }
         }
         List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
-        if (preparedFiles != null
-                && selected.equals(preparedArchive)
-                && names.equals(preparedNames)
-                && preparedFiles.stream().allMatch(java.io.File::isFile)) {
+        if (preparedDrag != null && preparedDrag.matches(selected, names)) {
             javafx.scene.input.Dragboard board =
                     table.startDragAndDrop(javafx.scene.input.TransferMode.COPY);
             javafx.scene.input.ClipboardContent content =
                     new javafx.scene.input.ClipboardContent();
-            content.putFiles(preparedFiles);
+            content.putFiles(preparedDrag.files());
             board.setContent(content);
             event.consume();
             return;
@@ -658,20 +700,33 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         Path archive = selected;
         java.nio.charset.Charset charset = activeCharset;
         char[] owned = sessionPassword.clone();
-        Task<List<java.io.File>> task =
+        var produced = new java.util.concurrent.atomic.AtomicReference<PreparedDrag>();
+        Task<PreparedDrag> task =
                 new Task<>() {
                     @Override
-                    protected List<java.io.File> call() throws Exception {
+                    protected PreparedDrag call() throws Exception {
                         char[] secret;
                         synchronized (owned) {
                             secret = owned.clone();
                             Arrays.fill(owned, '\0');
                         }
                         try {
+                            String stamp =
+                                    cn.shed4329.onezip.engine.ArchiveEntryExport.contentStamp(
+                                            archive);
                             Path root = java.nio.file.Files.createTempDirectory("onezip-drag-");
-                            return exportBatch(
-                                    archive, items, root, charset, secret, this::isCancelled,
-                                    DRAG_LIMIT);
+                            List<java.io.File> files =
+                                    exportBatch(
+                                            archive, items, root, charset, secret,
+                                            this::isCancelled, DRAG_LIMIT);
+                            PreparedDrag batch =
+                                    new PreparedDrag(archive, stamp, names, root, files);
+                            produced.set(batch);
+                            if (isCancelled()) {
+                                dispose(produced);
+                                return null;
+                            }
+                            return batch;
                         } finally {
                             Arrays.fill(secret, '\0');
                         }
@@ -682,6 +737,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                         synchronized (owned) {
                             Arrays.fill(owned, '\0');
                         }
+                        dispose(produced);
                     }
                 };
         dragTask = task;
@@ -690,17 +746,19 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         status.setText(t("archive.dragPreparing"));
         task.setOnSucceeded(
                 e -> {
-                    if (dragTask != task || closed) return;
+                    if (dragTask != task || closed) {
+                        dispose(produced);
+                        return;
+                    }
                     dragTask = null;
                     dragBusy = false;
                     updateCancelVisible();
-                    preparedArchive = archive;
-                    preparedNames = names;
-                    preparedFiles = task.getValue();
-                    status.setText(t("archive.dragReady"));
+                    preparedDrag = produced.getAndSet(null);
+                    if (preparedDrag != null) status.setText(t("archive.dragReady"));
                 });
         task.setOnFailed(
                 e -> {
+                    dispose(produced);
                     if (dragTask != task || closed) return;
                     dragTask = null;
                     dragBusy = false;
@@ -711,6 +769,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                 });
         task.setOnCancelled(
                 e -> {
+                    dispose(produced);
                     if (dragTask != task || closed) return;
                     dragTask = null;
                     dragBusy = false;
@@ -730,9 +789,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         dragTask = null;
         dragBusy = false;
         updateCancelVisible();
-        preparedArchive = null;
-        preparedNames = null;
-        preparedFiles = null;
+        preparedDrag = null;
     }
 
     private void open(ArchiveEngine.ArchiveItem item) {

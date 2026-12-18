@@ -49,14 +49,15 @@ final class VolumeSet {
         Matcher m = NUMBERED.matcher(name);
         if (m.matches() && ArchiveEngine.readableName(m.group(1))) {
             int width = m.group(2).length();
-            return join(directory, volumes(directory, m.group(1), "", width, 1), m.group(1), cancel);
+            return join(
+                    directory, volumes(directory, m.group(1), "", 3, width, 1), m.group(1), cancel);
         }
         m = RAR_PART.matcher(name);
         if (m.matches()) {
             int width = m.group(2).length();
             return join(
                     directory,
-                    volumes(directory, m.group(1) + ".part", ".rar", width, 1),
+                    volumes(directory, m.group(1) + ".part", ".rar", 1, width, 1),
                     m.group(1) + ".rar",
                     cancel);
         }
@@ -108,9 +109,22 @@ final class VolumeSet {
     }
 
     private static List<Path> volumes(
-            Path directory, String prefix, String suffix, int width, int start)
+            Path directory, String prefix, String suffix, int minWidth, int requestedWidth, int start)
             throws IOException {
         String dot = suffix.isEmpty() ? "." : "";
+        // Determine the padding width from the actual first volume so opening .1000 or .part10.rar
+        // still finds .001 or .part1.rar.
+        int width = requestedWidth;
+        String firstNumber = String.format(Locale.ROOT, "%0" + width + "d", start);
+        if (find(directory, prefix + dot + firstNumber + suffix) == null) {
+            for (int w = minWidth; w < requestedWidth; w++) {
+                String candidate = String.format(Locale.ROOT, "%0" + w + "d", start);
+                if (find(directory, prefix + dot + candidate + suffix) != null) {
+                    width = w;
+                    break;
+                }
+            }
+        }
         List<Path> result = new ArrayList<>();
         for (int i = start; ; i++) {
             String number = String.format(Locale.ROOT, "%0" + width + "d", i);
@@ -125,6 +139,34 @@ final class VolumeSet {
             }
             result.add(volume);
         }
+    }
+
+    /** Fast content stamp for UI freshness checks (full CRC32 up to 32 MiB; sampled above). */
+    static String quickStamp(Path path) throws IOException {
+        if (path == null || !Files.isRegularFile(path)) return "";
+        long size = Files.size(path);
+        long mtime = Files.getLastModifiedTime(path).toMillis();
+        Crc32 crc = new Crc32();
+        if (size <= 32L * 1024 * 1024) {
+            try (InputStream in = Files.newInputStream(path)) {
+                byte[] buffer = new byte[65536];
+                int n;
+                while ((n = in.read(buffer)) != -1) crc.update(buffer, 0, n);
+            }
+        } else {
+            int sample = 16 * 1024;
+            try (java.nio.channels.SeekableByteChannel ch = Files.newByteChannel(path)) {
+                java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(sample);
+                for (long pos :
+                        new long[] {0, Math.max(0, size / 2 - sample / 2), Math.max(0, size - sample)}) {
+                    buf.clear();
+                    ch.position(pos);
+                    while (buf.hasRemaining() && ch.read(buf) > 0) {}
+                    crc.update(buf.array(), 0, buf.position());
+                }
+            }
+        }
+        return size + "|" + mtime + "|" + Long.toHexString(crc.value());
     }
 
     private static String fingerprint(Path volume, BooleanSupplier cancel) throws IOException {

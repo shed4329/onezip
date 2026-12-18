@@ -15,6 +15,32 @@ public final class ArchiveEntryExport {
 
     private ArchiveEntryExport() {}
 
+    /**
+     * Resolves a volume set once so a batch of {@link #export} calls shares one verified joined
+     * snapshot instead of re-fingerprinting all volumes on every entry.
+     *
+     * @param archive archive path (single file or any member of a volume set)
+     * @param cancelled optional cooperative cancellation predicate
+     * @return {@code archive} itself or the joined single-file view for a volume set
+     * @throws IOException if resolving or joining volumes fails or is cancelled
+     */
+    public static Path resolveArchive(Path archive, BooleanSupplier cancelled) throws IOException {
+        Objects.requireNonNull(archive);
+        return VolumeSet.resolve(archive, cancelled);
+    }
+
+    /**
+     * Returns a content stamp for {@code archive} so UI caches detect in-place replacements even
+     * when file size and modification timestamp stay identical.
+     *
+     * @param archive archive path
+     * @return opaque stamp string, or empty if the file does not exist
+     * @throws IOException if reading file metadata or bytes fails
+     */
+    public static String contentStamp(Path archive) throws IOException {
+        return VolumeSet.quickStamp(archive);
+    }
+
     /** Uses the default interactive size limit; see the explicit-limit overload. */
     public static Path export(
             Path archive,

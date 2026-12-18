@@ -74,4 +74,38 @@ class FileManagerTest {
                                 64L * 1024 * 1024));
         assertFalse(Files.exists(dragRoot), "Temporary drag root must be removed on batch failure");
     }
+
+    @Test void preparedDragInvalidatesWhenArchiveIsReplacedWithSameSizeEntry() throws Exception {
+        Path src1 = Files.createDirectory(temp.resolve("dsrc1"));
+        Path src2 = Files.createDirectory(temp.resolve("dsrc2"));
+        Files.writeString(src1.resolve("same.txt"), "version-one-1111");
+        Files.writeString(src2.resolve("same.txt"), "version-two-2222");
+        Path zip = temp.resolve("live.zip");
+        Path replacement = temp.resolve("replacement.zip");
+        new ArchiveEngine()
+                .compress(List.of(src1.resolve("same.txt")), zip, ArchiveEngine.Format.ZIP, 0, null, null, null, 1);
+        new ArchiveEngine()
+                .compress(List.of(src2.resolve("same.txt")), replacement, ArchiveEngine.Format.ZIP, 0, null, null, null, 1);
+
+        List<ArchiveEngine.ArchiveItem> items = new ArchiveEngine().list(zip, null, null);
+        List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
+        String stamp = cn.shed4329.onezip.engine.ArchiveEntryExport.contentStamp(zip);
+        Path root = Files.createTempDirectory(temp, "drag-live-");
+        var files =
+                ZipEntryPreview.exportBatch(
+                        zip, items, root, StandardCharsets.UTF_8, new char[0], null, 64L * 1024 * 1024);
+        var prepared = new ZipEntryPreview.PreparedDrag(zip, stamp, names, root, files);
+        assertTrue(prepared.matches(zip, names));
+
+        // Replace live.zip with same-size archive and preserved timestamp.
+        var mtime = Files.getLastModifiedTime(zip);
+        byte[] nextBytes = Files.readAllBytes(replacement);
+        assertEquals(Files.size(zip), nextBytes.length);
+        Files.write(zip, nextBytes);
+        Files.setLastModifiedTime(zip, mtime);
+        assertFalse(prepared.matches(zip, names));
+
+        prepared.deleteQuietly();
+        assertFalse(Files.exists(root));
+    }
 }
