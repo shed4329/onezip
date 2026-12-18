@@ -562,29 +562,103 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     private static final int DRAG_FILES = 50;
 
     /**
-     * Prepared temporary files for drag-out, tied to the archive's full content stamp and delivery
-     * state. Undelivered batches are deleted immediately when replaced, reset or closed; delivered
-     * batches stay alive until JVM exit so external drop targets can finish copying them.
+     * Prepared temporary files for drag-out, guarded by a non-blocking {@link
+     * java.nio.file.WatchService} registered before export plus O(1) member metadata checks so
+     * {@code DRAG_DETECTED} never reads archive payloads on the FX thread. Undelivered batches are
+     * deleted immediately when replaced, reset or closed; delivered batches close their watcher and
+     * stay alive until JVM exit so external drop targets can finish copying them.
      */
     static final class PreparedDrag {
         private final Path archive;
-        private final String stamp;
+        private final List<Path> members;
+        private final Set<String> memberNames;
+        private final List<String> memberMetadata;
+        private final java.nio.file.WatchService watcher;
+        private final java.nio.file.WatchKey watchKey;
         private final List<String> names;
         private final Path root;
         private final List<java.io.File> files;
         private boolean delivered;
+        private boolean invalidated;
 
-        PreparedDrag(
+        private PreparedDrag(
                 Path archive,
-                String stamp,
+                List<Path> members,
+                List<String> memberMetadata,
+                java.nio.file.WatchService watcher,
+                java.nio.file.WatchKey watchKey,
                 List<String> names,
                 Path root,
                 List<java.io.File> files) {
             this.archive = archive;
-            this.stamp = stamp;
+            this.members = List.copyOf(members);
+            Set<String> lower = new HashSet<>();
+            for (Path m : members)
+                if (m.getFileName() != null)
+                    lower.add(m.getFileName().toString().toLowerCase(Locale.ROOT));
+            this.memberNames = Set.copyOf(lower);
+            this.memberMetadata = List.copyOf(memberMetadata);
+            this.watcher = watcher;
+            this.watchKey = watchKey;
             this.names = List.copyOf(names);
             this.root = root;
             this.files = List.copyOf(files);
+        }
+
+        /** Prepares a verified drag-out batch on a background thread and watches all members. */
+        static PreparedDrag prepare(
+                Path archive,
+                List<ArchiveEngine.ArchiveItem> items,
+                Path root,
+                java.nio.charset.Charset charset,
+                char[] password,
+                java.util.function.BooleanSupplier cancelled,
+                long limit)
+                throws java.io.IOException {
+            List<Path> members =
+                    cn.shed4329.onezip.engine.ArchiveEntryExport.archiveMembers(archive, cancelled);
+            if (members.isEmpty()) throw new java.io.IOException("Archive file no longer exists");
+            Path parent = members.getFirst().getParent();
+            java.nio.file.WatchService watcher = null;
+            java.nio.file.WatchKey key = null;
+            try {
+                if (parent != null && java.nio.file.Files.isDirectory(parent)) {
+                    watcher = parent.getFileSystem().newWatchService();
+                    key =
+                            parent.register(
+                                    watcher,
+                                    java.nio.file.StandardWatchEventKinds.ENTRY_CREATE,
+                                    java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY,
+                                    java.nio.file.StandardWatchEventKinds.ENTRY_DELETE);
+                }
+                List<String> metadata = snapshotMetadata(members);
+                List<java.io.File> files =
+                        exportBatch(archive, items, root, charset, password, cancelled, limit);
+                List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
+                return new PreparedDrag(archive, members, metadata, watcher, key, names, root, files);
+            } catch (java.io.IOException | RuntimeException | Error failure) {
+                if (watcher != null) {
+                    try {
+                        watcher.close();
+                    } catch (java.io.IOException cleanup) {
+                        failure.addSuppressed(cleanup);
+                    }
+                }
+                throw failure;
+            }
+        }
+
+        private static List<String> snapshotMetadata(List<Path> members) throws java.io.IOException {
+            List<String> meta = new ArrayList<>(members.size());
+            for (Path m : members) {
+                if (!java.nio.file.Files.isRegularFile(m))
+                    throw new java.io.IOException("Archive member missing: " + m.getFileName());
+                meta.add(
+                        java.nio.file.Files.size(m)
+                                + "|"
+                                + java.nio.file.Files.getLastModifiedTime(m).toMillis());
+            }
+            return meta;
         }
 
         List<java.io.File> files() {
@@ -593,27 +667,66 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
 
         void markDelivered() {
             delivered = true;
+            closeWatcher();
         }
 
+        /** Non-blocking O(1) freshness check safe to call on the FX Application Thread. */
         boolean matches(Path currentArchive, List<String> currentNames) {
-            if (!archive.equals(currentArchive)
+            if (invalidated
+                    || delivered
+                    || !archive.equals(currentArchive)
                     || !names.equals(currentNames)
                     || !files.stream().allMatch(java.io.File::isFile)) return false;
-            try {
-                return !stamp.isEmpty()
-                        && stamp.equals(
-                                cn.shed4329.onezip.engine.ArchiveEntryExport.contentStamp(
-                                        currentArchive));
-            } catch (java.io.IOException unreadable) {
+            if (watcher == null || watchKey == null || !watchKey.isValid()) {
+                invalidated = true;
                 return false;
+            }
+            while (watcher.poll() != null) {}
+            for (java.nio.file.WatchEvent<?> event : watchKey.pollEvents()) {
+                if (event.kind() == java.nio.file.StandardWatchEventKinds.OVERFLOW) {
+                    invalidated = true;
+                    return false;
+                }
+                if (event.context() instanceof Path changed && changed.getFileName() != null) {
+                    if (memberNames.contains(
+                            changed.getFileName().toString().toLowerCase(Locale.ROOT))) {
+                        invalidated = true;
+                        return false;
+                    }
+                }
+            }
+            if (!watchKey.reset()) {
+                invalidated = true;
+                return false;
+            }
+            try {
+                if (!memberMetadata.equals(snapshotMetadata(members))) {
+                    invalidated = true;
+                    return false;
+                }
+            } catch (java.io.IOException unreadable) {
+                invalidated = true;
+                return false;
+            }
+            return true;
+        }
+
+        private void closeWatcher() {
+            if (watcher != null) {
+                try {
+                    watcher.close();
+                } catch (java.io.IOException ignored) {
+                }
             }
         }
 
         void deleteIfUndelivered() {
+            closeWatcher();
             if (!delivered) deleteQuietly();
         }
 
         void deleteQuietly() {
+            closeWatcher();
             for (int i = files.size() - 1; i >= 0; i--) {
                 Path file = files.get(i).toPath();
                 try {
@@ -727,6 +840,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
             content.putFiles(preparedDrag.files());
             board.setContent(content);
             preparedDrag.markDelivered();
+            replacePreparedDrag(null);
             event.consume();
             return;
         }
@@ -748,16 +862,11 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                             Arrays.fill(owned, '\0');
                         }
                         try {
-                            String stamp =
-                                    cn.shed4329.onezip.engine.ArchiveEntryExport.contentStamp(
-                                            archive);
                             Path root = java.nio.file.Files.createTempDirectory("onezip-drag-");
-                            List<java.io.File> files =
-                                    exportBatch(
+                            PreparedDrag batch =
+                                    PreparedDrag.prepare(
                                             archive, items, root, charset, secret,
                                             this::isCancelled, DRAG_LIMIT);
-                            PreparedDrag batch =
-                                    new PreparedDrag(archive, stamp, names, root, files);
                             produced.set(batch);
                             if (isCancelled()) {
                                 dispose(produced);

@@ -75,6 +75,17 @@ class FileManagerTest {
         assertFalse(Files.exists(dragRoot), "Temporary drag root must be removed on batch failure");
     }
 
+    private static boolean waitUntilInvalid(
+            ZipEntryPreview.PreparedDrag prepared, Path archive, List<String> names)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2);
+        while (System.nanoTime() < deadline) {
+            if (!prepared.matches(archive, names)) return true;
+            Thread.sleep(20);
+        }
+        return !prepared.matches(archive, names);
+    }
+
     @Test void preparedDragInvalidatesWhenArchiveIsReplacedWithSameSizeEntry() throws Exception {
         Path src1 = Files.createDirectory(temp.resolve("dsrc1"));
         Path src2 = Files.createDirectory(temp.resolve("dsrc2"));
@@ -89,12 +100,10 @@ class FileManagerTest {
 
         List<ArchiveEngine.ArchiveItem> items = new ArchiveEngine().list(zip, null, null);
         List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
-        String stamp = cn.shed4329.onezip.engine.ArchiveEntryExport.contentStamp(zip);
         Path root = Files.createTempDirectory(temp, "drag-live-");
-        var files =
-                ZipEntryPreview.exportBatch(
+        var prepared =
+                ZipEntryPreview.PreparedDrag.prepare(
                         zip, items, root, StandardCharsets.UTF_8, new char[0], null, 64L * 1024 * 1024);
-        var prepared = new ZipEntryPreview.PreparedDrag(zip, stamp, names, root, files);
         assertTrue(prepared.matches(zip, names));
 
         // Replace live.zip with same-size archive and preserved timestamp.
@@ -103,7 +112,7 @@ class FileManagerTest {
         assertEquals(Files.size(zip), nextBytes.length);
         Files.write(zip, nextBytes);
         Files.setLastModifiedTime(zip, mtime);
-        assertFalse(prepared.matches(zip, names));
+        assertTrue(waitUntilInvalid(prepared, zip, names));
 
         prepared.deleteQuietly();
         assertFalse(Files.exists(root));
@@ -134,12 +143,10 @@ class FileManagerTest {
 
         List<ArchiveEngine.ArchiveItem> items = new ArchiveEngine().list(first, null, null);
         List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
-        String stamp = cn.shed4329.onezip.engine.ArchiveEntryExport.contentStamp(first);
         Path root = Files.createTempDirectory(temp, "drag-vol-");
-        var files =
-                ZipEntryPreview.exportBatch(
+        var prepared =
+                ZipEntryPreview.PreparedDrag.prepare(
                         first, items, root, StandardCharsets.UTF_8, new char[0], null, 64L * 1024 * 1024);
-        var prepared = new ZipEntryPreview.PreparedDrag(first, stamp, names, root, files);
         assertTrue(prepared.matches(first, names));
 
         // Leave .001 untouched; mutate only a payload byte in .002 with preserved size and mtime.
@@ -148,7 +155,7 @@ class FileManagerTest {
         part2[100] = 'Y';
         Files.write(second, part2);
         Files.setLastModifiedTime(second, mtime);
-        assertFalse(prepared.matches(first, names));
+        assertTrue(waitUntilInvalid(prepared, first, names));
 
         prepared.deleteIfUndelivered();
         assertFalse(Files.exists(root));
@@ -164,32 +171,30 @@ class FileManagerTest {
 
         List<ArchiveEngine.ArchiveItem> items = new ArchiveEngine().list(tar, null, null);
         List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
-        String stamp = cn.shed4329.onezip.engine.ArchiveEntryExport.contentStamp(tar);
         Path root = Files.createTempDirectory(temp, "drag-large-");
-        var files =
-                ZipEntryPreview.exportBatch(
+        var prepared =
+                ZipEntryPreview.PreparedDrag.prepare(
                         tar, items, root, StandardCharsets.UTF_8, new char[0], null, 64L * 1024 * 1024);
-        var prepared = new ZipEntryPreview.PreparedDrag(tar, stamp, names, root, files);
         assertTrue(prepared.matches(tar, names));
 
-        // Mutate one byte at ~1 MiB (outside head/mid/tail samples) while preserving size and mtime.
+        // Mutate one byte at ~1 MiB while preserving size and mtime; WatchService invalidates
+        // without scanning the 40 MiB archive on the FX thread.
         var mtime = Files.getLastModifiedTime(tar);
         try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(tar.toFile(), "rw")) {
             raf.seek(1024 * 1024 + 512);
             raf.write(0x42);
         }
         Files.setLastModifiedTime(tar, mtime);
-        assertFalse(prepared.matches(tar, names));
+        assertTrue(waitUntilInvalid(prepared, tar, names));
 
         // Undelivered batch is cleaned up; a delivered batch is kept for the external drop target.
         prepared.deleteIfUndelivered();
         assertFalse(Files.exists(root));
 
         Path root2 = Files.createTempDirectory(temp, "drag-delivered-");
-        var files2 =
-                ZipEntryPreview.exportBatch(
+        var delivered =
+                ZipEntryPreview.PreparedDrag.prepare(
                         tar, items, root2, StandardCharsets.UTF_8, new char[0], null, 64L * 1024 * 1024);
-        var delivered = new ZipEntryPreview.PreparedDrag(tar, stamp, names, root2, files2);
         delivered.markDelivered();
         delivered.deleteIfUndelivered();
         assertTrue(Files.exists(root2));

@@ -142,7 +142,8 @@ final class VolumeSet {
     }
 
     /** Discovers all volumes belonging to {@code source}, or returns a singleton for ordinary files. */
-    private static List<Path> members(Path source, BooleanSupplier cancel) throws IOException {
+    static List<Path> members(Path source, BooleanSupplier cancel) throws IOException {
+        if (source == null || source.getFileName() == null) return List.of();
         Path absolute = source.toAbsolutePath().normalize();
         String name = absolute.getFileName().toString();
         Path directory = absolute.getParent();
@@ -164,25 +165,6 @@ final class VolumeSet {
             if (find(directory, base + ".r00") != null) return oldRar(directory, base, cancel);
         }
         return List.of(absolute);
-    }
-
-    /** Full content stamp covering every member of a single archive or volume set (no sampling). */
-    static String contentStamp(Path path) throws IOException {
-        if (path == null || path.getFileName() == null || !Files.isRegularFile(path)) return "";
-        List<Path> files = members(path, null);
-        StringBuilder out = new StringBuilder();
-        for (Path member : files) {
-            if (!Files.isRegularFile(member)) return "";
-            out.append(member.toAbsolutePath())
-                    .append('|')
-                    .append(Files.size(member))
-                    .append('|')
-                    .append(Files.getLastModifiedTime(member).toMillis())
-                    .append('|')
-                    .append(fingerprint(member, null))
-                    .append('\n');
-        }
-        return out.toString();
     }
 
     private static String fingerprint(Path volume, BooleanSupplier cancel) throws IOException {

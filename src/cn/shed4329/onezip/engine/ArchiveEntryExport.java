@@ -30,16 +30,18 @@ public final class ArchiveEntryExport {
     }
 
     /**
-     * Returns a full content stamp for {@code archive} (including all members when it belongs to a
-     * volume set) so UI caches detect in-place replacements even when file size and modification
-     * timestamp stay identical.
+     * Returns all filesystem members belonging to {@code archive} (a singleton for ordinary
+     * archives, or every volume in order for a multi-volume set) without reading file payloads.
      *
      * @param archive archive path (single file or any volume of a set)
-     * @return opaque stamp string, or empty if the archive does not exist
-     * @throws IOException if reading file metadata or bytes fails
+     * @param cancelled optional cooperative cancellation predicate
+     * @return immutable list of member paths
+     * @throws IOException if discovering volume members fails or is cancelled
      */
-    public static String contentStamp(Path archive) throws IOException {
-        return VolumeSet.contentStamp(archive);
+    public static java.util.List<Path> archiveMembers(Path archive, BooleanSupplier cancelled)
+            throws IOException {
+        Objects.requireNonNull(archive);
+        return java.util.List.copyOf(VolumeSet.members(archive, cancelled));
     }
 
     /** Uses the default interactive size limit; see the explicit-limit overload. */
