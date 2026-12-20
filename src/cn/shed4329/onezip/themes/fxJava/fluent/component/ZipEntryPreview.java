@@ -35,7 +35,10 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     private final TextArea archiveComment = new TextArea();
 
     private record Listing(
-            ArchiveDirectory directory, String comment, java.nio.charset.Charset charset) {}
+            ArchiveDirectory directory,
+            String comment,
+            java.nio.charset.Charset charset,
+            ArchiveWatch watch) {}
 
     private final javafx.beans.property.ReadOnlyIntegerWrapper selectionCount =
             new javafx.beans.property.ReadOnlyIntegerWrapper();
@@ -65,6 +68,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                     },
                     new ThreadPoolExecutor.DiscardOldestPolicy());
     private Task<Listing> current;
+    private ArchiveWatch listingWatch;
     private Task<PreparedDrag> dragTask;
     private PreparedDrag preparedDrag;
     private boolean documentBusy, dragBusy;
@@ -441,6 +445,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         }
         documents.reset();
         resetDrag();
+        replaceListingWatch(null);
         Arrays.fill(sessionPassword, '\0');
         sessionPassword = password.clone();
         restorePath = "";
@@ -467,11 +472,15 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         Path source = archive;
         boolean automatic = !manualEncoding;
         java.nio.charset.Charset fallback = filenameCharset;
+        var producedWatch = new java.util.concurrent.atomic.AtomicReference<ArchiveWatch>();
         Task<Listing> task =
                 new Task<>() {
                     @Override
                     protected Listing call() throws Exception {
+                        ArchiveWatch watch = null;
                         try {
+                            watch = ArchiveWatch.start(source, this::isCancelled);
+                            producedWatch.set(watch);
                             java.nio.charset.Charset encoding =
                                     automatic
                                             ? cn.shed4329.onezip.engine.ZipFilenameEncoding.detect(
@@ -486,21 +495,38 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                             var result =
                                     engine.listArchive(
                                             source, password, this::isCancelled, encoding);
+                            if (isCancelled()) {
+                                closeWatch(producedWatch);
+                                return null;
+                            }
                             return new Listing(
                                     ArchiveDirectory.fromDetails(
                                             result.entries(), this::isCancelled),
                                     result.comment(),
-                                    encoding);
+                                    encoding,
+                                    watch);
+                        } catch (Exception failure) {
+                            closeWatch(producedWatch);
+                            throw failure;
                         } finally {
                             Arrays.fill(password, '\0');
                         }
+                    }
+
+                    @Override
+                    protected void cancelled() {
+                        closeWatch(producedWatch);
                     }
                 };
         current = task;
         task.setOnSucceeded(
                 e -> {
-                    if (closed || current != task) return;
+                    if (closed || current != task) {
+                        closeWatch(producedWatch);
+                        return;
+                    }
                     busy(false);
+                    replaceListingWatch(producedWatch.getAndSet(null));
                     activeCharset = task.getValue().charset();
                     directory = task.getValue().directory();
                     archiveComment.setText(task.getValue().comment());
@@ -526,6 +552,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                 });
         task.setOnFailed(
                 e -> {
+                    closeWatch(producedWatch);
                     if (closed || current != task) return;
                     busy(false);
                     Throwable error = task.getException();
@@ -540,7 +567,18 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                                                     : message));
                     placeholder.setText(t("archive.passwordHint"));
                 });
+        task.setOnCancelled(e -> closeWatch(producedWatch));
         loader.execute(task);
+    }
+
+    private void replaceListingWatch(ArchiveWatch next) {
+        if (listingWatch != null && listingWatch != next) listingWatch.close();
+        listingWatch = next;
+    }
+
+    private static void closeWatch(java.util.concurrent.atomic.AtomicReference<ArchiveWatch> ref) {
+        ArchiveWatch watch = ref.getAndSet(null);
+        if (watch != null) watch.close();
     }
 
     private void resetNavigation() {
@@ -562,57 +600,34 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     private static final int DRAG_FILES = 50;
 
     /**
-     * Prepared temporary files for drag-out, guarded by a non-blocking {@link
-     * java.nio.file.WatchService} registered before export plus O(1) member metadata checks so
-     * {@code DRAG_DETECTED} never reads archive payloads on the FX thread. Undelivered batches are
-     * deleted immediately when replaced, reset or closed; delivered batches close their watcher and
-     * stay alive until JVM exit so external drop targets can finish copying them.
+     * Non-blocking filesystem watcher over an archive (all volume members plus their resolved
+     * {@link Path#toRealPath} targets). Safe to poll on the FX Application Thread in O(1) without
+     * reading archive payloads.
      */
-    static final class PreparedDrag {
-        private final Path archive;
+    static final class ArchiveWatch implements AutoCloseable {
         private final List<Path> members;
         private final List<String> memberMetadata;
         private final java.nio.file.WatchService watcher;
         private final Map<java.nio.file.WatchKey, Set<String>> watchedKeys;
-        private final List<String> names;
-        private final Path root;
-        private final List<java.io.File> files;
-        private boolean delivered;
         private boolean invalidated;
 
-        private PreparedDrag(
-                Path archive,
+        private ArchiveWatch(
                 List<Path> members,
                 List<String> memberMetadata,
                 java.nio.file.WatchService watcher,
-                Map<java.nio.file.WatchKey, Set<String>> watchedKeys,
-                List<String> names,
-                Path root,
-                List<java.io.File> files) {
-            this.archive = archive;
+                Map<java.nio.file.WatchKey, Set<String>> watchedKeys) {
             this.members = List.copyOf(members);
             this.memberMetadata = List.copyOf(memberMetadata);
             this.watcher = watcher;
             this.watchedKeys = watchedKeys;
-            this.names = List.copyOf(names);
-            this.root = root;
-            this.files = List.copyOf(files);
         }
 
-        /** Prepares a verified drag-out batch on a background thread and watches all members. */
-        static PreparedDrag prepare(
-                Path archive,
-                List<ArchiveEngine.ArchiveItem> items,
-                Path root,
-                java.nio.charset.Charset charset,
-                char[] password,
-                java.util.function.BooleanSupplier cancelled,
-                long limit)
+        static ArchiveWatch start(
+                Path archive, java.util.function.BooleanSupplier cancelled)
                 throws java.io.IOException {
             List<Path> members =
                     cn.shed4329.onezip.engine.ArchiveEntryExport.archiveMembers(archive, cancelled);
             if (members.isEmpty()) throw new java.io.IOException("Archive file no longer exists");
-            // Watch both the alias path and its resolved real target (for cross-directory symlinks).
             Map<Path, Set<String>> directories = new LinkedHashMap<>();
             List<Path> tracked = new ArrayList<>();
             for (Path m : members) {
@@ -640,16 +655,14 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                                                 java.nio.file.StandardWatchEventKinds.ENTRY_CREATE,
                                                 java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY,
                                                 java.nio.file.StandardWatchEventKinds.ENTRY_DELETE);
-                        // Two paths can alias the same physical directory (e.g. a directory symlink),
-                        // returning the same WatchKey; merge names instead of overwriting.
+                        // Two paths can alias the same physical directory (e.g. a directory
+                        // symlink), returning the same WatchKey; merge names instead of
+                        // overwriting.
                         keys.computeIfAbsent(key, k -> new HashSet<>()).addAll(entry.getValue());
                     }
                 }
                 List<String> metadata = snapshotMetadata(tracked);
-                List<java.io.File> files =
-                        exportBatch(archive, items, root, charset, password, cancelled, limit);
-                List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
-                return new PreparedDrag(archive, tracked, metadata, watcher, keys, names, root, files);
+                return new ArchiveWatch(tracked, metadata, watcher, keys);
             } catch (java.io.IOException | RuntimeException | Error failure) {
                 if (watcher != null) {
                     try {
@@ -687,23 +700,8 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
             return meta;
         }
 
-        List<java.io.File> files() {
-            return files;
-        }
-
-        void markDelivered() {
-            delivered = true;
-            closeWatcher();
-        }
-
-        /** Non-blocking O(1) freshness check safe to call on the FX Application Thread. */
-        boolean matches(Path currentArchive, List<String> currentNames) {
-            if (invalidated
-                    || delivered
-                    || !archive.equals(currentArchive)
-                    || !names.equals(currentNames)
-                    || !files.stream().allMatch(java.io.File::isFile)) return false;
-            if (watcher == null || watchedKeys.isEmpty()) {
+        synchronized boolean isUnchanged() {
+            if (invalidated || watcher == null || watchedKeys.isEmpty()) {
                 invalidated = true;
                 return false;
             }
@@ -745,7 +743,9 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
             return true;
         }
 
-        private void closeWatcher() {
+        @Override
+        public synchronized void close() {
+            invalidated = true;
             if (watcher != null) {
                 try {
                     watcher.close();
@@ -753,14 +753,112 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                 }
             }
         }
+    }
+
+    /**
+     * Prepared temporary files for drag-out, guarded by a non-blocking {@link ArchiveWatch}
+     * registered before export so {@code DRAG_DETECTED} never reads archive payloads on the FX
+     * thread. Undelivered batches are deleted immediately when replaced, reset or closed; delivered
+     * batches close their watcher and stay alive until JVM exit so external drop targets can finish
+     * copying them.
+     */
+    static final class PreparedDrag {
+        private final Path archive;
+        private final ArchiveWatch watch;
+        private final List<String> names;
+        private final Path root;
+        private final List<java.io.File> files;
+        private boolean delivered;
+
+        private PreparedDrag(
+                Path archive,
+                ArchiveWatch watch,
+                List<String> names,
+                Path root,
+                List<java.io.File> files) {
+            this.archive = archive;
+            this.watch = watch;
+            this.names = List.copyOf(names);
+            this.root = root;
+            this.files = List.copyOf(files);
+        }
+
+        /** Prepares a verified drag-out batch on a background thread and watches all members. */
+        static PreparedDrag prepare(
+                Path archive,
+                List<ArchiveEngine.ArchiveItem> items,
+                Path root,
+                java.nio.charset.Charset charset,
+                char[] password,
+                java.util.function.BooleanSupplier cancelled,
+                long limit)
+                throws java.io.IOException {
+            return prepare(archive, items, root, charset, password, cancelled, limit, null);
+        }
+
+        static PreparedDrag prepare(
+                Path archive,
+                List<ArchiveEngine.ArchiveItem> items,
+                Path suppliedRoot,
+                java.nio.charset.Charset charset,
+                char[] password,
+                java.util.function.BooleanSupplier cancelled,
+                long limit,
+                ArchiveWatch listingWatch)
+                throws java.io.IOException {
+            if (listingWatch != null && !listingWatch.isUnchanged())
+                throw new java.io.IOException("Archive changed; reopen its file list");
+            ArchiveWatch watch = ArchiveWatch.start(archive, cancelled);
+            Path root = suppliedRoot;
+            List<java.io.File> files = null;
+            try {
+                if (root == null) root = java.nio.file.Files.createTempDirectory("onezip-drag-");
+                files = exportBatch(archive, items, root, charset, password, cancelled, limit);
+                List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
+                PreparedDrag batch = new PreparedDrag(archive, watch, names, root, files);
+                if (listingWatch != null && !listingWatch.isUnchanged()) {
+                    batch.deleteQuietly();
+                    throw new java.io.IOException("Archive changed; reopen its file list");
+                }
+                return batch;
+            } catch (java.io.IOException | RuntimeException | Error failure) {
+                watch.close();
+                if (root != null && files == null) {
+                    try {
+                        java.nio.file.Files.deleteIfExists(root);
+                    } catch (java.io.IOException cleanup) {
+                        failure.addSuppressed(cleanup);
+                    }
+                }
+                throw failure;
+            }
+        }
+
+        List<java.io.File> files() {
+            return files;
+        }
+
+        void markDelivered() {
+            delivered = true;
+            watch.close();
+        }
+
+        /** Non-blocking O(1) freshness check safe to call on the FX Application Thread. */
+        boolean matches(Path currentArchive, List<String> currentNames) {
+            return !delivered
+                    && archive.equals(currentArchive)
+                    && names.equals(currentNames)
+                    && files.stream().allMatch(java.io.File::isFile)
+                    && watch.isUnchanged();
+        }
 
         void deleteIfUndelivered() {
-            closeWatcher();
+            watch.close();
             if (!delivered) deleteQuietly();
         }
 
         void deleteQuietly() {
-            closeWatcher();
+            watch.close();
             for (int i = files.size() - 1; i >= 0; i--) {
                 Path file = files.get(i).toPath();
                 try {
@@ -865,6 +963,12 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                 return;
             }
         }
+        if (listingWatch != null && !listingWatch.isUnchanged()) {
+            resetDrag();
+            reloadCurrentFolder();
+            event.consume();
+            return;
+        }
         List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
         if (preparedDrag != null && preparedDrag.matches(selected, names)) {
             javafx.scene.input.Dragboard board =
@@ -883,6 +987,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
             return;
         }
         Path archive = selected;
+        ArchiveWatch currentListingWatch = listingWatch;
         java.nio.charset.Charset charset = activeCharset;
         char[] owned = sessionPassword.clone();
         var produced = new java.util.concurrent.atomic.AtomicReference<PreparedDrag>();
@@ -896,11 +1001,16 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                             Arrays.fill(owned, '\0');
                         }
                         try {
-                            Path root = java.nio.file.Files.createTempDirectory("onezip-drag-");
                             PreparedDrag batch =
                                     PreparedDrag.prepare(
-                                            archive, items, root, charset, secret,
-                                            this::isCancelled, DRAG_LIMIT);
+                                            archive,
+                                            items,
+                                            null,
+                                            charset,
+                                            secret,
+                                            this::isCancelled,
+                                            DRAG_LIMIT,
+                                            currentListingWatch);
                             produced.set(batch);
                             if (isCancelled()) {
                                 dispose(produced);
@@ -1059,6 +1169,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         closed = true;
         documents.close();
         resetDrag();
+        replaceListingWatch(null);
         if (current != null) current.cancel(true);
         current = null;
         loader.shutdownNow();

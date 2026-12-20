@@ -267,10 +267,15 @@ final class VolumeSet {
                             volumeBase.getFileName()
                                     + "."
                                     + String.format(Locale.ROOT, "%0" + width + "d", i)));
-        requireNoVolumes(volumeBase);
+        // Reserve the entire numbered namespace for volumeBase so two concurrent split jobs with
+        // different padding widths (.001 vs .0001) cannot both pass preflight and interleave.
+        Path namespaceLock =
+                volumeBase.resolveSibling("." + volumeBase.getFileName() + ".onezip-split.lock");
+        Files.createFile(namespaceLock);
         List<Path> written = new ArrayList<>();
         boolean done = false;
         try {
+            requireNoVolumes(volumeBase);
             try (InputStream in = Files.newInputStream(archive)) {
                 byte[] buffer = new byte[1 << 20];
                 for (Path volume : volumes) {
@@ -293,7 +298,11 @@ final class VolumeSet {
             Files.delete(archive);
             done = true;
         } finally {
-            if (!done) for (Path volume : written) Files.deleteIfExists(volume);
+            try {
+                if (!done) for (Path volume : written) Files.deleteIfExists(volume);
+            } finally {
+                Files.deleteIfExists(namespaceLock);
+            }
         }
         return List.copyOf(volumes);
     }

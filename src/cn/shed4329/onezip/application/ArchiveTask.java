@@ -255,23 +255,29 @@ public final class ArchiveTask extends Task<Path> {
             updateMessage(t("task.scanningLegacy"));
             updateProgress(-1, 1);
             Path result;
+            // Resolve volume sets once so smart-extraction listing and extraction share one snapshot.
+            Path extractionSource =
+                    format == null && !testing
+                            ? cn.shed4329.onezip.engine.ArchiveEntryExport.resolveArchive(
+                                    archive, this::isCancelled)
+                            : archive;
             if (smartExtraction
                     && (expandTar
                             || !ArchiveEngine.tarFormat(
                                     ArchiveEngine.outputFormat(
-                                            archive.getFileName().toString())))) {
+                                            extractionSource.getFileName().toString())))) {
                 updateMessage(t("extraction.checking"));
                 if (ArchiveEngine.singleStreamFormat(
-                        ArchiveEngine.outputFormat(archive.getFileName().toString())))
+                        ArchiveEngine.outputFormat(extractionSource.getFileName().toString())))
                     resolvedDestination = destination.toAbsolutePath().normalize();
                 else
                     resolvedDestination =
                             cn.shed4329.onezip.engine.ExtractionLayout.choose(
-                                    archive,
+                                    extractionSource,
                                     destination,
                                     engine
                                             .listArchive(
-                                                    archive,
+                                                    extractionSource,
                                                     secret,
                                                     this::isCancelled,
                                                     filenameCharset)
@@ -290,7 +296,7 @@ public final class ArchiveTask extends Task<Path> {
                 result =
                         format == null
                                 ? engine.extract(
-                                        archive,
+                                        extractionSource,
                                         resolvedDestination != null
                                                 ? resolvedDestination
                                                 : destination,

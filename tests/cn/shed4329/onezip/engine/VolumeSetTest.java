@@ -566,4 +566,33 @@ class VolumeSetTest {
         for (var e : expected.entrySet())
             assertArrayEquals(e.getValue(), Files.readAllBytes(out.resolve(e.getKey())));
     }
+
+    @Test
+    void splitRefusesConcurrentNamespaceLockWithoutWritingVolumes() throws Exception {
+        Path root = sourceTree();
+        Path output = temp.resolve("locked.zip");
+        Path lock = temp.resolve(".locked.zip.onezip-split.lock");
+        Files.createFile(lock);
+        try {
+            assertThrows(
+                    FileAlreadyExistsException.class,
+                    () ->
+                            new ArchiveEngine()
+                                    .compress(
+                                            List.of(root),
+                                            output,
+                                            ArchiveEngine.Format.ZIP,
+                                            0,
+                                            null,
+                                            null,
+                                            null,
+                                            1,
+                                            "",
+                                            200_000));
+            assertFalse(Files.exists(output));
+            assertFalse(Files.exists(temp.resolve("locked.zip.001")));
+        } finally {
+            Files.deleteIfExists(lock);
+        }
+    }
 }

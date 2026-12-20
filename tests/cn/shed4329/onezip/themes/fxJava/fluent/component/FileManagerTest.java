@@ -284,4 +284,45 @@ class FileManagerTest {
         prepared.deleteIfUndelivered();
         assertFalse(Files.exists(root));
     }
+
+    @Test void preparedDragRejectsArchiveReplacedBetweenListingAndDragPreparation() throws Exception {
+        Path src1 = Files.createDirectory(temp.resolve("ls1"));
+        Path src2 = Files.createDirectory(temp.resolve("ls2"));
+        Files.writeString(src1.resolve("doc.txt"), "listed-v1-111111");
+        Files.writeString(src2.resolve("doc.txt"), "listed-v2-222222");
+        Path zip = temp.resolve("listed.zip");
+        Path replacement = temp.resolve("listed-new.zip");
+        new ArchiveEngine()
+                .compress(List.of(src1.resolve("doc.txt")), zip, ArchiveEngine.Format.ZIP, 0, null, null, null, 1);
+        new ArchiveEngine()
+                .compress(List.of(src2.resolve("doc.txt")), replacement, ArchiveEngine.Format.ZIP, 0, null, null, null, 1);
+
+        try (var listingWatch = ZipEntryPreview.ArchiveWatch.start(zip, null)) {
+            List<ArchiveEngine.ArchiveItem> items = new ArchiveEngine().list(zip, null, null);
+            var mtime = Files.getLastModifiedTime(zip);
+            byte[] next = Files.readAllBytes(replacement);
+            assertEquals(Files.size(zip), next.length);
+            Files.write(zip, next);
+            Files.setLastModifiedTime(zip, mtime);
+            // Wait until the WatchService records the replacement before drag preparation starts.
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2);
+            while (System.nanoTime() < deadline && listingWatch.isUnchanged()) Thread.sleep(20);
+            assertFalse(listingWatch.isUnchanged());
+
+            Path root = Files.createTempDirectory(temp, "drag-stale-");
+            assertThrows(
+                    IOException.class,
+                    () ->
+                            ZipEntryPreview.PreparedDrag.prepare(
+                                    zip,
+                                    items,
+                                    root,
+                                    StandardCharsets.UTF_8,
+                                    new char[0],
+                                    null,
+                                    64L * 1024 * 1024,
+                                    listingWatch));
+            Files.deleteIfExists(root);
+        }
+    }
 }
