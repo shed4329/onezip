@@ -24,7 +24,8 @@ final class SevenZWriter implements AutoCloseable {
 
     private record Entry(String name, boolean directory, long size, long crc) {}
 
-    private record Folder(List<Entry> streams, long unpacked, long packed, long crc) {}
+    private record Folder(
+            List<Entry> streams, long unpacked, long packed, long crc, long plain, byte[] iv) {}
 
     private record PendingFolder(
             List<Entry> streams,
@@ -39,6 +40,8 @@ final class SevenZWriter implements AutoCloseable {
         final long start;
         final OutputStream encoder;
         final java.io.ByteArrayOutputStream buffered;
+        final SevenZAesOutputStream aes;
+        final byte[] iv;
         long unpacked;
 
         Group(long firstSize) throws IOException {
@@ -46,15 +49,26 @@ final class SevenZWriter implements AutoCloseable {
                 buffered = new java.io.ByteArrayOutputStream(65536);
                 encoder = buffered;
                 start = 0;
+                aes = null;
+                iv = null;
             } else {
                 buffered = null;
                 drainFolders();
                 payload.flush();
                 start = position();
+                OutputStream sink = payload;
+                if (key != null) {
+                    iv = newIv();
+                    aes = new SevenZAesOutputStream(payload, key, iv);
+                    sink = aes;
+                } else {
+                    iv = null;
+                    aes = null;
+                }
                 encoder =
                         level != 0 && workers.workers() > 1 && firstSize >= 2 * SOLID_BLOCK_SIZE
-                                ? new ParallelLzma2OutputStream(payload, level, workers, firstSize)
-                                : new ArkLzma2OutputStream(payload, level, workspace);
+                                ? new ParallelLzma2OutputStream(sink, level, workers, firstSize)
+                                : new ArkLzma2OutputStream(sink, level, workspace);
             }
         }
     }
@@ -66,6 +80,8 @@ final class SevenZWriter implements AutoCloseable {
     private final List<Folder> folders = new ArrayList<>();
     private final ArkLzma2OutputStream.Workspace workspace = new ArkLzma2OutputStream.Workspace();
     private final Lzma2EncoderPool workers;
+    private final byte[] key, salt;
+    private final java.security.SecureRandom random = new java.security.SecureRandom();
     private final ArrayDeque<PendingFolder> pending = new ArrayDeque<>();
     private int pendingWork;
     private Group group;
@@ -77,6 +93,21 @@ final class SevenZWriter implements AutoCloseable {
     }
 
     SevenZWriter(Path path, int level, int threads) throws IOException {
+        this(path, level, threads, null);
+    }
+
+    /** A non-empty password encrypts file data and the header (file names) with 7z AES-256. */
+    SevenZWriter(Path path, int level, int threads, char[] password) throws IOException {
+        if (password != null && password.length != 0) {
+            salt = new byte[SevenZAesOutputStream.SALT_SIZE];
+            random.nextBytes(salt);
+            key =
+                    SevenZAesOutputStream.deriveKey(
+                            salt, password, SevenZAesOutputStream.CYCLES, () -> false);
+        } else {
+            salt = null;
+            key = null;
+        }
         workers = new Lzma2EncoderPool(threads);
         RandomAccessFile opened = null;
         try {
@@ -169,6 +200,12 @@ final class SevenZWriter implements AutoCloseable {
         };
     }
 
+    private byte[] newIv() {
+        byte[] iv = new byte[SevenZAesOutputStream.IV_SIZE];
+        random.nextBytes(iv);
+        return iv;
+    }
+
     private IOException fail(IOException ex) {
         if (failure == null) failure = ex;
         return ex;
@@ -211,13 +248,16 @@ final class SevenZWriter implements AutoCloseable {
             } else {
                 if (group.encoder instanceof ArkLzma2OutputStream encoder) encoder.finish();
                 else ((ParallelLzma2OutputStream) group.encoder).finish();
+                long plain = group.aes == null ? 0 : group.aes.finish();
                 payload.flush();
                 folders.add(
                         new Folder(
                                 List.copyOf(group.streams),
                                 group.unpacked,
                                 position() - group.start,
-                                group.crc.value()));
+                                group.crc.value(),
+                                plain,
+                                group.iv));
             }
             group = null;
         } catch (IOException ex) {
@@ -228,17 +268,25 @@ final class SevenZWriter implements AutoCloseable {
     private void drainFolder() throws IOException {
         PendingFolder folder = pending.removeFirst();
         long packedSize = 0;
+        byte[] iv = key == null ? null : newIv();
+        SevenZAesOutputStream aes = iv == null ? null : new SevenZAesOutputStream(payload, key, iv);
+        OutputStream sink = aes == null ? payload : aes;
         for (Future<byte[]> task : folder.packed) {
             byte[] packed = Lzma2EncoderPool.await(task);
-            payload.write(packed);
+            sink.write(packed);
             packedSize += packed.length;
         }
         if (folder.fragments) {
-            payload.write(0);
+            sink.write(0);
             packedSize++;
         }
+        long plain = 0;
+        if (aes != null) {
+            plain = aes.finish();
+            packedSize = (plain + 15) / 16 * 16;
+        }
         pendingWork -= folder.packed.size();
-        folders.add(new Folder(folder.streams, folder.unpacked, packedSize, folder.crc));
+        folders.add(new Folder(folder.streams, folder.unpacked, packedSize, folder.crc, plain, iv));
     }
 
     private void drainFolders() throws IOException {
@@ -276,15 +324,13 @@ final class SevenZWriter implements AutoCloseable {
                 h.write(11);
                 h.uint64(folders.size());
                 h.write(0); // UnpackInfo, folders inline
-                for (Folder ignored : folders) {
-                    h.uint64(1);
-                    h.write(0x21);
-                    h.write(0x21);
-                    h.uint64(1);
-                    h.write(18); // LZMA2, 2 MiB dictionary
-                }
+                for (Folder f : folders)
+                    coders(h, f.iv == null ? null : SevenZAesOutputStream.properties(salt, f.iv));
                 h.write(12);
-                for (Folder f : folders) h.uint64(f.unpacked);
+                for (Folder f : folders) {
+                    h.uint64(f.unpacked);
+                    if (f.iv != null) h.uint64(f.plain);
+                }
                 h.write(10);
                 h.write(1);
                 for (Folder f : folders) h.le(f.crc, 4);
@@ -335,13 +381,24 @@ final class SevenZWriter implements AutoCloseable {
             // with our own LZMA2 encoder, in a separate, independently reset stream.
             // Tiny/stored headers retain their old representation; only select the
             // encoded form when its payload plus descriptor is genuinely smaller.
-            if (level != 0 && header.length >= 1024) {
+            if (key != null || (level != 0 && header.length >= 1024)) {
                 java.io.ByteArrayOutputStream encoded = new java.io.ByteArrayOutputStream();
                 try (ArkLzma2OutputStream encoder =
                         new ArkLzma2OutputStream(encoded, level, workspace)) {
                     encoder.write(header);
                 }
                 byte[] packed = encoded.toByteArray();
+                byte[] aesProperties = null;
+                long plainLength = 0;
+                if (key != null) {
+                    byte[] iv = newIv();
+                    java.io.ByteArrayOutputStream cipher = new java.io.ByteArrayOutputStream();
+                    SevenZAesOutputStream aes = new SevenZAesOutputStream(cipher, key, iv);
+                    aes.write(packed);
+                    plainLength = aes.finish();
+                    packed = cipher.toByteArray();
+                    aesProperties = SevenZAesOutputStream.properties(salt, iv);
+                }
                 BinaryWriter descriptor = new BinaryWriter();
                 descriptor.write(
                         23); // EncodedHeader; the following StreamsInfo describes metadata only.
@@ -355,20 +412,17 @@ final class SevenZWriter implements AutoCloseable {
                 descriptor.write(11);
                 descriptor.uint64(1);
                 descriptor.write(0);
-                descriptor.uint64(1);
-                descriptor.write(0x21);
-                descriptor.write(0x21);
-                descriptor.uint64(1);
-                descriptor.write(18);
+                coders(descriptor, aesProperties);
                 descriptor.write(12);
                 descriptor.uint64(header.length);
+                if (aesProperties != null) descriptor.uint64(plainLength);
                 descriptor.write(10);
                 descriptor.write(1);
                 descriptor.le(Crc32.of(header), 4);
                 descriptor.write(0);
                 descriptor.write(0); // End UnpackInfo; End StreamsInfo
                 byte[] compact = descriptor.toByteArray();
-                if ((long) packed.length + compact.length < header.length) {
+                if (key != null || (long) packed.length + compact.length < header.length) {
                     file.write(packed);
                     nextOffset += packed.length;
                     header = compact;
@@ -392,6 +446,26 @@ final class SevenZWriter implements AutoCloseable {
         }
     }
 
+    /** One folder: LZMA2, optionally preceded (in decode order) by 7z AES with its properties. */
+    private static void coders(BinaryWriter h, byte[] aesProperties) {
+        h.uint64(aesProperties == null ? 1 : 2);
+        h.write(0x21);
+        h.write(0x21);
+        h.uint64(1);
+        h.write(18); // LZMA2, 2 MiB dictionary
+        if (aesProperties != null) {
+            h.write(0x24); // 4-byte id, has properties
+            h.write(0x06);
+            h.write(0xf1);
+            h.write(0x07);
+            h.write(0x01);
+            h.uint64(aesProperties.length);
+            h.append(aesProperties);
+            h.uint64(0); // bind pair: LZMA2 input 0 <- AES output 1
+            h.uint64(1);
+        }
+    }
+
     private static void property(BinaryWriter h, int id, byte[] data) {
         h.write(id);
         h.uint64(data.length);
@@ -408,6 +482,7 @@ final class SevenZWriter implements AutoCloseable {
     public void close() throws IOException {
         if (closed) return;
         closed = true;
+        if (key != null) java.util.Arrays.fill(key, (byte) 0);
         // Abort does not finish a pending solid encoder or manufacture a valid
         // header; ArchiveEngine removes its unpublished staging file on failure.
         try {

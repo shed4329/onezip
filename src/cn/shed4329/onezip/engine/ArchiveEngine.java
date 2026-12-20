@@ -78,7 +78,15 @@ public final class ArchiveEngine {
     /** Tests supported input suffixes; this does not authenticate or validate the file contents. */
     public static boolean readableName(String name) {
         String n = name.toLowerCase(Locale.ROOT);
-        return outputFormat(n) != null || n.endsWith(".rar") || n.endsWith(".rar5");
+        return outputFormat(n) != null
+                || n.endsWith(".rar")
+                || n.endsWith(".rar5")
+                || VolumeSet.isVolumeName(n);
+    }
+
+    /** Infers the underlying writable format, including raw split volumes like {@code .tar.gz.001}. */
+    public static Format readableFormat(String name) {
+        return outputFormat(VolumeSet.baseArchiveName(name));
     }
 
     /**
@@ -151,19 +159,10 @@ public final class ArchiveEngine {
     }
 
     /**
-     * Plans inputs, encodes to a private sibling staging file and publishes on success.
+     * Like {@link #compress(List, Path, Format, int, char[], BooleanSupplier, Progress, int,
+     * String, long)}, without splitting the archive. Use the 10-argument overload with {@code
+     * volumeSize} to create raw numbered volumes {@code output.001, output.002, ...}.
      *
-     * @param sources input files/directories; archived names are derived without reading GUI
-     *     settings
-     * @param output new archive path, which must not already exist
-     * @param format writable container/codec combination
-     * @param level -1 for the codec default, or 0 through 9; support varies by format
-     * @param password caller-owned password, null/empty for no encryption; encrypted writing is ZIP
-     *     only
-     * @param cancelled optional cooperative cancellation predicate
-     * @param progress optional thread-safe progress receiver
-     * @param threads 0 for an automatic upper bound, or 1 through 64
-     * @param comment UTF-8 global ZIP description; must be empty for other formats
      * @return normalized absolute path of the published archive
      * @throws IOException when validation, encoding or publication fails
      * @throws IllegalArgumentException for an invalid level or worker count
@@ -179,20 +178,62 @@ public final class ArchiveEngine {
             int threads,
             String comment)
             throws IOException {
+        return compress(
+                sources, output, format, level, password, cancelled, progress, threads, comment, 0);
+    }
+
+    /**
+     * Plans inputs, encodes to a private sibling staging file and publishes on success. When
+     * {@code volumeSize} is non-zero, the staging file is split directly into raw numbered volumes
+     * {@code output.001, output.002, ...} of at most {@code volumeSize} bytes (the layout 7-Zip
+     * joins and reads) without publishing an intermediate single file.
+     *
+     * @param sources input files/directories; archived names are derived without reading GUI
+     *     settings
+     * @param output new archive path, which must not already exist
+     * @param format writable container/codec combination
+     * @param level -1 for the codec default, or 0 through 9; support varies by format
+     * @param password caller-owned password, null/empty for no encryption; encrypted writing is ZIP
+     *     and 7z (AES-256) only
+     * @param cancelled optional cooperative cancellation predicate
+     * @param progress optional thread-safe progress receiver
+     * @param threads 0 for an automatic upper bound, or 1 through 64
+     * @param comment UTF-8 global ZIP description; must be empty for other formats
+     * @param volumeSize volume size in bytes (at least 64 KiB), or 0 for a single file
+     * @return normalized absolute path of the published archive, or the first volume when {@code
+     *     volumeSize} is non-zero
+     * @throws IOException when validation, encoding or publication fails
+     * @throws IllegalArgumentException for an invalid level, worker count or volume size
+     */
+    public Path compress(
+            List<Path> sources,
+            Path output,
+            Format format,
+            int level,
+            char[] password,
+            BooleanSupplier cancelled,
+            Progress progress,
+            int threads,
+            String comment,
+            long volumeSize)
+            throws IOException {
         Objects.requireNonNull(sources);
         Objects.requireNonNull(format);
         Objects.requireNonNull(comment);
+        if (volumeSize < 0 || (volumeSize != 0 && volumeSize < 64 * 1024))
+            throw new IllegalArgumentException("分卷大小應為 0 或至少 64 KiB");
         if (!comment.isEmpty() && format != Format.ZIP) throw new IOException("目前仅支持 ZIP 压缩包注释");
         if (comment.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 65535)
             throw new IOException("ZIP 注释超过 65535 UTF-8 字节");
         if (threads < 0 || threads > 64) throw new IllegalArgumentException("執行緒數應為0–64");
         if (level < -1 || level > 9) throw new IllegalArgumentException("壓縮等級應為 -1 或 0–9");
-        if (format != Format.ZIP && password != null && password.length != 0)
-            throw new IOException("此格式不提供密碼寫入，請使用 ZIP AES-256 或取消密碼。");
+        if (format != Format.ZIP && format != Format.SEVEN_Z && password != null && password.length != 0)
+            throw new IOException("此格式不提供密碼寫入，請使用 ZIP 或 7z（AES-256）或取消密碼。");
         output = output.toAbsolutePath().normalize();
         check(cancelled);
         if (Files.exists(output, LinkOption.NOFOLLOW_LINKS))
             throw new FileAlreadyExistsException(output.toString());
+        if (volumeSize != 0) VolumeSet.requireNoVolumes(output);
         List<Item> items = plan(sources, output, cancelled);
         if (singleStreamFormat(format) && (items.size() != 1 || items.getFirst().directory))
             throw new IOException("單檔串流格式僅接受一個一般檔案；多檔案或資料夾請使用相應 TAR 格式。");
@@ -242,7 +283,7 @@ public final class ArchiveEngine {
                     check(cancelled);
                 }
             } else if (format == Format.SEVEN_Z) {
-                try (SevenZWriter writer = new SevenZWriter(staging, level, threads)) {
+                try (SevenZWriter writer = new SevenZWriter(staging, level, threads, password)) {
                     for (Item item : items) {
                         check(cancelled);
                         observer.update(completed[0], total, item.name);
@@ -295,10 +336,16 @@ public final class ArchiveEngine {
             check(cancelled);
             if (!comment.isEmpty()) ZipComments.write(staging, comment);
             check(cancelled);
-            Files.move(staging, output);
+            Path result;
+            if (volumeSize == 0) {
+                Files.move(staging, output);
+                result = output;
+            } else {
+                result = VolumeSet.split(staging, output, volumeSize, cancelled).getFirst();
+            }
             published = true;
             observer.update(total, total, "完成");
-            return output;
+            return result;
         } finally {
             if (!published) Files.deleteIfExists(staging);
         }
@@ -653,6 +700,7 @@ public final class ArchiveEngine {
             BooleanSupplier cancelled,
             java.nio.charset.Charset charset)
             throws IOException {
+        source = VolumeSet.resolve(source, cancelled);
         // A filesystem root has no filename; use the common checked validation below.
         if (source.getFileName() != null
                 && source.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip"))
@@ -714,6 +762,7 @@ public final class ArchiveEngine {
     private static ArchiveReader openReader(Path source, char[] password, BooleanSupplier cancel)
             throws IOException {
         check(cancel);
+        source = VolumeSet.resolve(source, cancel);
         if (source.getFileName() == null) throw new IOException("請指定 ZIP、7z 或 RAR 檔案。");
         String name = source.getFileName().toString().toLowerCase(Locale.ROOT);
         if (name.endsWith(".zip")) return new ZipArchiveReader(source, password, cancel);
@@ -738,6 +787,7 @@ public final class ArchiveEngine {
             java.nio.charset.Charset charset,
             boolean expandTar)
             throws IOException {
+        source = VolumeSet.resolve(source, cancel);
         Format outer =
                 source.getFileName() == null ? null : outputFormat(source.getFileName().toString());
         try (ArchiveReader reader =

@@ -39,6 +39,8 @@ final class SevenZArchiveReader implements ArchiveReader {
     private final Path path;
     private final BooleanSupplier cancel;
     private final char[] password;
+    private final SevenZAesInputStream.KeyCache keys;
+    private final boolean ownsKeys;
     private final List<Entry> entries;
     private final Map<Entry, Spec> specs;
     private Folder active;
@@ -51,6 +53,8 @@ final class SevenZArchiveReader implements ArchiveReader {
         entries = new ArrayList<>();
         specs = new IdentityHashMap<>();
         this.cancel = cancel;
+        keys = new SevenZAesInputStream.KeyCache();
+        ownsKeys = true;
         file = new RandomAccessFile(path.toFile(), "r");
         this.password = password == null ? new char[0] : password.clone();
         try {
@@ -68,6 +72,8 @@ final class SevenZArchiveReader implements ArchiveReader {
     private SevenZArchiveReader(SevenZArchiveReader source) throws IOException {
         path = source.path;
         cancel = source.cancel;
+        keys = source.keys;
+        ownsKeys = false;
         file = new RandomAccessFile(path.toFile(), "r");
         password = source.password.clone();
         entries = source.entries;
@@ -452,7 +458,7 @@ final class SevenZArchiveReader implements ArchiveReader {
             } else if (c.id == 0x06f10701)
                 decoded =
                         new SevenZAesInputStream(
-                                decoded, c.properties, password, f.output[i], cancel);
+                                decoded, c.properties, password, f.output[i], cancel, keys);
             decoded = ReadSupport.verified(decoded, f.output[i], null, true, cancel);
         }
         final InputStream result = decoded;
@@ -558,6 +564,7 @@ final class SevenZArchiveReader implements ArchiveReader {
     @Override
     public void close() throws IOException {
         Arrays.fill(password, '\0');
+        if (ownsKeys) keys.clear();
         file.close();
     }
 }

@@ -15,6 +15,49 @@ public final class ArchiveEntryExport {
 
     private ArchiveEntryExport() {}
 
+    /**
+     * Resolves a volume set once so a batch of {@link #export} calls shares one verified joined
+     * snapshot instead of re-fingerprinting all volumes on every entry.
+     *
+     * @param archive archive path (single file or any member of a volume set)
+     * @param cancelled optional cooperative cancellation predicate
+     * @return {@code archive} itself or the joined single-file view for a volume set
+     * @throws IOException if resolving or joining volumes fails or is cancelled
+     */
+    public static Path resolveArchive(Path archive, BooleanSupplier cancelled) throws IOException {
+        Objects.requireNonNull(archive);
+        return VolumeSet.resolve(archive, cancelled);
+    }
+
+    /**
+     * Returns all filesystem members belonging to {@code archive} (a singleton for ordinary
+     * archives, or every volume in order for a multi-volume set) without reading file payloads.
+     *
+     * @param archive archive path (single file or any volume of a set)
+     * @param cancelled optional cooperative cancellation predicate
+     * @return immutable list of member paths
+     * @throws IOException if discovering volume members fails or is cancelled
+     */
+    public static java.util.List<Path> archiveMembers(Path archive, BooleanSupplier cancelled)
+            throws IOException {
+        Objects.requireNonNull(archive);
+        return java.util.List.copyOf(VolumeSet.members(archive, cancelled));
+    }
+
+    /**
+     * Computes a full content stamp across {@code archive} and all of its volume members. Intended
+     * for background verification when filesystem watching is unavailable.
+     *
+     * @param archive archive path (single file or any volume of a set)
+     * @param cancelled optional cooperative cancellation predicate
+     * @return opaque content stamp, or empty if the archive is missing
+     * @throws IOException if reading metadata or volume contents fails or is cancelled
+     */
+    public static String contentStamp(Path archive, BooleanSupplier cancelled) throws IOException {
+        Objects.requireNonNull(archive);
+        return VolumeSet.contentStamp(archive, cancelled);
+    }
+
     /** Uses the default interactive size limit; see the explicit-limit overload. */
     public static Path export(
             Path archive,
@@ -201,6 +244,7 @@ public final class ArchiveEntryExport {
     private static ArchiveReader openReader(
             Path archive, Charset charset, char[] password, BooleanSupplier cancelled, long limit)
             throws IOException {
+        archive = VolumeSet.resolve(archive, cancelled);
         if (archive.getFileName() == null) throw new IOException("Select an archive file");
         String name = archive.getFileName().toString().toLowerCase(Locale.ROOT);
         if (name.endsWith(".zip"))

@@ -23,6 +23,7 @@ public final class ArchiveTask extends Task<Path> {
     private volatile long totalBytes;
     private volatile int fileIndex, fileCount;
     private String compressionComment = "";
+    private long volumeSize;
     private boolean smartExtraction;
     private boolean expandTar = true;
 
@@ -36,6 +37,7 @@ public final class ArchiveTask extends Task<Path> {
     }
 
     private volatile Path resolvedDestination;
+    private volatile Path resolvedArchive;
 
     public int fileIndex() {
         return fileIndex;
@@ -71,7 +73,7 @@ public final class ArchiveTask extends Task<Path> {
                 ? null
                 : destination != null
                         ? resolvedDestination != null ? resolvedDestination : destination
-                        : archive;
+                        : resolvedArchive != null ? resolvedArchive : archive;
     }
 
     public String operationLabel() {
@@ -167,6 +169,23 @@ public final class ArchiveTask extends Task<Path> {
         return task;
     }
 
+    /** Compression that splits the finished archive into .001, .002 ... volumes (0 = no split). */
+    public static ArchiveTask compress(
+            List<Path> sources,
+            Path output,
+            ArchiveEngine.Format format,
+            int level,
+            char[] password,
+            int threads,
+            String comment,
+            long volumeSize) {
+        if (volumeSize != 0 && volumeSize < 64 * 1024)
+            throw new IllegalArgumentException(t("validation.volumeSize"));
+        var task = compress(sources, output, format, level, password, threads, comment);
+        task.volumeSize = volumeSize;
+        return task;
+    }
+
     public static ArchiveTask extract(Path archive, Path destination, char[] password) {
         return extract(archive, destination, password, 0);
     }
@@ -236,23 +255,29 @@ public final class ArchiveTask extends Task<Path> {
             updateMessage(t("task.scanningLegacy"));
             updateProgress(-1, 1);
             Path result;
+            // Resolve volume sets once so smart-extraction listing and extraction share one snapshot.
+            Path extractionSource =
+                    format == null && !testing
+                            ? cn.shed4329.onezip.engine.ArchiveEntryExport.resolveArchive(
+                                    archive, this::isCancelled)
+                            : archive;
             if (smartExtraction
                     && (expandTar
                             || !ArchiveEngine.tarFormat(
                                     ArchiveEngine.outputFormat(
-                                            archive.getFileName().toString())))) {
+                                            extractionSource.getFileName().toString())))) {
                 updateMessage(t("extraction.checking"));
                 if (ArchiveEngine.singleStreamFormat(
-                        ArchiveEngine.outputFormat(archive.getFileName().toString())))
+                        ArchiveEngine.outputFormat(extractionSource.getFileName().toString())))
                     resolvedDestination = destination.toAbsolutePath().normalize();
                 else
                     resolvedDestination =
                             cn.shed4329.onezip.engine.ExtractionLayout.choose(
-                                    archive,
+                                    extractionSource,
                                     destination,
                                     engine
                                             .listArchive(
-                                                    archive,
+                                                    extractionSource,
                                                     secret,
                                                     this::isCancelled,
                                                     filenameCharset)
@@ -271,7 +296,7 @@ public final class ArchiveTask extends Task<Path> {
                 result =
                         format == null
                                 ? engine.extract(
-                                        archive,
+                                        extractionSource,
                                         resolvedDestination != null
                                                 ? resolvedDestination
                                                 : destination,
@@ -290,7 +315,9 @@ public final class ArchiveTask extends Task<Path> {
                                         this::isCancelled,
                                         observer,
                                         threads,
-                                        compressionComment);
+                                        compressionComment,
+                                        volumeSize);
+            if (destination == null) resolvedArchive = result;
             fileIndex = fileCount;
             updateProgress(1, 1);
             return result;

@@ -66,6 +66,9 @@ public final class ArchiveDialogs {
         level.getSelectionModel().selectFirst();
         level.setId("archive-level");
         Spinner<Integer> threads = threads();
+        TextField volume = new TextField();
+        volume.setId("archive-volume");
+        volume.setPromptText(t("compress.volumeHint"));
         CheckBox encrypted = new CheckBox(t("compress.encryption"));
         encrypted.setId("archive-encryption");
         PasswordField password = new PasswordField(), confirm = new PasswordField();
@@ -83,7 +86,7 @@ public final class ArchiveDialogs {
                 .addListener(
                         (o, a, b) -> {
                             encrypted.setSelected(false);
-                            encrypted.setDisable(!"ZIP".equals(b));
+                            encrypted.setDisable(!"ZIP".equals(b) && !"7z".equals(b));
                             level.setDisable("TAR".equals(b));
                             boolean bzip = "BZIP2".equals(b) || "TAR.BZ2".equals(b);
                             level.setItems(
@@ -127,9 +130,10 @@ public final class ArchiveDialogs {
                 4,
                 new Label(t("threads.labelLegacy")),
                 new HBox(8, threads, new Label(t("threads.shortHint"))));
+        grid.addRow(5, new Label(t("compress.volume")), volume);
         ColumnConstraints fields = new ColumnConstraints();
         fields.setHgrow(Priority.ALWAYS);
-        grid.getColumnConstraints().addAll(new ColumnConstraints(90), fields);
+        grid.getColumnConstraints().addAll(new ColumnConstraints(120), fields);
         Label validation = new Label();
         validation.setWrapText(true);
         validation.setStyle("-fx-text-fill: #c43b31;");
@@ -155,7 +159,7 @@ public final class ArchiveDialogs {
                         validation,
                         buttons);
         content.setPadding(new Insets(24));
-        Scene scene = new Scene(content, 590, 490);
+        Scene scene = new Scene(content, 590, 540);
         cn.shed4329.onezip.themes.fxJava.fluent.ThemeManager.register(
                 scene, new JMetro(dark ? Style.DARK : Style.LIGHT));
         dialog.setScene(scene);
@@ -201,6 +205,18 @@ public final class ArchiveDialogs {
                         int selected =
                                 new int[] {5, 3, 1, 9, 0}
                                         [level.getSelectionModel().getSelectedIndex()];
+                        long volumeSize = 0;
+                        String volumeText = volume.getText() == null ? "" : volume.getText().trim();
+                        if (!volumeText.isEmpty()) {
+                            try {
+                                long megabytes = Long.parseLong(volumeText);
+                                if (megabytes < 1 || megabytes > 1_000_000)
+                                    throw new NumberFormatException();
+                                volumeSize = megabytes * 1024 * 1024;
+                            } catch (NumberFormatException invalid) {
+                                throw new IllegalArgumentException(t("validation.volumeSize"));
+                            }
+                        }
                         ArchiveTask task =
                                 ArchiveTask.compress(
                                         sources,
@@ -210,7 +226,9 @@ public final class ArchiveDialogs {
                                         encrypted.isSelected()
                                                 ? password.getText().toCharArray()
                                                 : null,
-                                        threads.getValue());
+                                        threads.getValue(),
+                                        "",
+                                        volumeSize);
                         password.clear();
                         confirm.clear();
                         dialog.close();
@@ -280,9 +298,10 @@ public final class ArchiveDialogs {
         CheckBox expandTar = new CheckBox(t("extraction.option.expandTar"));
         expandTar.setId("extract-expand-tar");
         expandTar.setSelected(cn.shed4329.onezip.setting.ExtractionPreferences.expandTar());
+        ArchiveEngine.Format effectiveFormat = ArchiveEngine.readableFormat(lower);
         boolean compoundTar =
-                ArchiveEngine.tarFormat(ArchiveEngine.outputFormat(lower))
-                        && ArchiveEngine.outputFormat(lower) != ArchiveEngine.Format.TAR;
+                ArchiveEngine.tarFormat(effectiveFormat)
+                        && effectiveFormat != ArchiveEngine.Format.TAR;
         expandTar.setVisible(compoundTar);
         expandTar.setManaged(compoundTar);
         expandTar.setTooltip(new Tooltip(t("extraction.help.expandTar")));
