@@ -640,7 +640,9 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                                                 java.nio.file.StandardWatchEventKinds.ENTRY_CREATE,
                                                 java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY,
                                                 java.nio.file.StandardWatchEventKinds.ENTRY_DELETE);
-                        keys.put(key, Set.copyOf(entry.getValue()));
+                        // Two paths can alias the same physical directory (e.g. a directory symlink),
+                        // returning the same WatchKey; merge names instead of overwriting.
+                        keys.computeIfAbsent(key, k -> new HashSet<>()).addAll(entry.getValue());
                     }
                 }
                 List<String> metadata = snapshotMetadata(tracked);

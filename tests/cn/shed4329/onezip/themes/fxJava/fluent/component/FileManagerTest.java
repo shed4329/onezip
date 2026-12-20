@@ -242,4 +242,46 @@ class FileManagerTest {
         prepared.deleteIfUndelivered();
         assertFalse(Files.exists(root));
     }
+
+    @Test void preparedDragInvalidatesWhenDirectoryAliasAndFileSymlinkRetargets() throws Exception {
+        Path realDir = Files.createDirectory(temp.resolve("alias-real"));
+        Path aliasDir = temp.resolve("alias-link");
+        Path src1 = Files.createDirectory(temp.resolve("as1"));
+        Path src2 = Files.createDirectory(temp.resolve("as2"));
+        Files.writeString(src1.resolve("a.txt"), "alias-one-111111");
+        Files.writeString(src2.resolve("a.txt"), "alias-two-222222");
+        Path sourceZip = realDir.resolve("source.zip");
+        Path otherZip = realDir.resolve("other.zip");
+        new ArchiveEngine()
+                .compress(List.of(src1.resolve("a.txt")), sourceZip, ArchiveEngine.Format.ZIP, 0, null, null, null, 1);
+        new ArchiveEngine()
+                .compress(List.of(src2.resolve("a.txt")), otherZip, ArchiveEngine.Format.ZIP, 0, null, null, null, 1);
+        var mtime = Files.getLastModifiedTime(sourceZip);
+        assertEquals(Files.size(sourceZip), Files.size(otherZip));
+        Files.setLastModifiedTime(otherZip, mtime);
+        Path liveLink = realDir.resolve("live.zip");
+        try {
+            Files.createSymbolicLink(aliasDir, realDir);
+            Files.createSymbolicLink(liveLink, sourceZip);
+        } catch (UnsupportedOperationException | IOException noSymlinkPrivilege) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(
+                    false, "Symbolic links unavailable: " + noSymlinkPrivilege.getMessage());
+        }
+        Path aliasArchive = aliasDir.resolve("live.zip");
+        List<ArchiveEngine.ArchiveItem> items = new ArchiveEngine().list(aliasArchive, null, null);
+        List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
+        Path root = Files.createTempDirectory(temp, "drag-alias-");
+        var prepared =
+                ZipEntryPreview.PreparedDrag.prepare(
+                        aliasArchive, items, root, StandardCharsets.UTF_8, new char[0], null, 64L * 1024 * 1024);
+        assertTrue(prepared.matches(aliasArchive, names));
+
+        // Retarget live.zip to other.zip (same size and mtime); WatchKey must still track live.zip.
+        Files.delete(liveLink);
+        Files.createSymbolicLink(liveLink, otherZip);
+        assertTrue(waitUntilInvalid(prepared, aliasArchive, names));
+
+        prepared.deleteIfUndelivered();
+        assertFalse(Files.exists(root));
+    }
 }
