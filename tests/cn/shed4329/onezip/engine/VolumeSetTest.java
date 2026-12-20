@@ -604,4 +604,19 @@ class VolumeSetTest {
         // Compound TAR volume names still report their underlying compound format.
         assertEquals(ArchiveEngine.Format.TAR_GZIP, ArchiveEngine.readableFormat("backup.tar.gz.001"));
     }
+
+    @Test
+    void splitCancellingAfterFirstVolumePublishedRollsBackAllVolumesAndKeepsSource()
+            throws Exception {
+        Path source = temp.resolve("source.zip");
+        Files.write(source, data(250_000, 99));
+        Path volumeBase = temp.resolve("cancel.zip");
+        Path first = temp.resolve("cancel.zip.001");
+        assertThrows(
+                IOException.class,
+                () -> VolumeSet.split(source, volumeBase, 100_000, () -> Files.exists(first)));
+        assertFalse(Files.exists(first), "Published .001 must be rolled back on cancellation");
+        assertFalse(Files.exists(temp.resolve("cancel.zip.002")));
+        assertTrue(Files.exists(source), "Source archive must remain intact on cancellation");
+    }
 }

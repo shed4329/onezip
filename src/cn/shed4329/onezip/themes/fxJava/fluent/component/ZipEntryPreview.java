@@ -39,7 +39,8 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
             String comment,
             java.nio.charset.Charset charset,
             ArchiveWatch watch,
-            Path resolvedSource) {}
+            Path resolvedSource,
+            String fallbackStamp) {}
 
     private final javafx.beans.property.ReadOnlyIntegerWrapper selectionCount =
             new javafx.beans.property.ReadOnlyIntegerWrapper();
@@ -71,6 +72,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     private Task<Listing> current;
     private ArchiveWatch listingWatch;
     private Path listedSource;
+    private String listedStamp;
     private Task<PreparedDrag> dragTask;
     private PreparedDrag preparedDrag;
     private boolean documentBusy, dragBusy;
@@ -449,6 +451,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         resetDrag();
         replaceListingWatch(null);
         listedSource = null;
+        listedStamp = null;
         Arrays.fill(sessionPassword, '\0');
         sessionPassword = password.clone();
         restorePath = "";
@@ -489,6 +492,11 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                                 // Browsing stays functional even when directory watching is denied.
                                 watch = null;
                             }
+                            String fallbackStamp =
+                                    watch == null
+                                            ? cn.shed4329.onezip.engine.ArchiveEntryExport
+                                                    .contentStamp(source, this::isCancelled)
+                                            : null;
                             Path snapshot =
                                     cn.shed4329.onezip.engine.ArchiveEntryExport.resolveArchive(
                                             source, this::isCancelled);
@@ -516,7 +524,8 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                                     result.comment(),
                                     encoding,
                                     watch,
-                                    snapshot);
+                                    snapshot,
+                                    fallbackStamp);
                         } catch (Exception failure) {
                             closeWatch(producedWatch);
                             throw failure;
@@ -540,6 +549,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                     busy(false);
                     replaceListingWatch(producedWatch.getAndSet(null));
                     listedSource = task.getValue().resolvedSource();
+                    listedStamp = task.getValue().fallbackStamp();
                     activeCharset = task.getValue().charset();
                     directory = task.getValue().directory();
                     archiveComment.setText(task.getValue().comment());
@@ -806,7 +816,15 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                 java.util.function.BooleanSupplier cancelled,
                 long limit)
                 throws java.io.IOException {
-            return prepare(archive, items, root, charset, password, cancelled, limit, null);
+            return prepare(
+                    archive,
+                    items,
+                    root,
+                    charset,
+                    password,
+                    cancelled,
+                    limit,
+                    (java.util.function.BooleanSupplier) null);
         }
 
         static PreparedDrag prepare(
@@ -819,7 +837,28 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                 long limit,
                 ArchiveWatch listingWatch)
                 throws java.io.IOException {
-            if (listingWatch != null && !listingWatch.isUnchanged())
+            return prepare(
+                    archive,
+                    items,
+                    suppliedRoot,
+                    charset,
+                    password,
+                    cancelled,
+                    limit,
+                    listingWatch == null ? null : listingWatch::isUnchanged);
+        }
+
+        static PreparedDrag prepare(
+                Path archive,
+                List<ArchiveEngine.ArchiveItem> items,
+                Path suppliedRoot,
+                java.nio.charset.Charset charset,
+                char[] password,
+                java.util.function.BooleanSupplier cancelled,
+                long limit,
+                java.util.function.BooleanSupplier listingUnchanged)
+                throws java.io.IOException {
+            if (listingUnchanged != null && !listingUnchanged.getAsBoolean())
                 throw new java.io.IOException("Archive changed; reopen its file list");
             ArchiveWatch watch = ArchiveWatch.start(archive, cancelled);
             Path root = suppliedRoot;
@@ -829,7 +868,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                 files = exportBatch(archive, items, root, charset, password, cancelled, limit);
                 List<String> names = items.stream().map(ArchiveEngine.ArchiveItem::name).toList();
                 PreparedDrag batch = new PreparedDrag(archive, watch, names, root, files);
-                if (listingWatch != null && !listingWatch.isUnchanged()) {
+                if (listingUnchanged != null && !listingUnchanged.getAsBoolean()) {
                     batch.deleteQuietly();
                     throw new java.io.IOException("Archive changed; reopen its file list");
                 }
@@ -1000,7 +1039,8 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
             return;
         }
         Path archive = selected;
-        ArchiveWatch currentListingWatch = listingWatch;
+        java.util.function.BooleanSupplier listingCheck =
+                listingFreshness(archive, listingWatch, listedStamp);
         java.nio.charset.Charset charset = activeCharset;
         char[] owned = sessionPassword.clone();
         var produced = new java.util.concurrent.atomic.AtomicReference<PreparedDrag>();
@@ -1023,7 +1063,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                                             secret,
                                             this::isCancelled,
                                             DRAG_LIMIT,
-                                            currentListingWatch);
+                                            listingCheck);
                             produced.set(batch);
                             if (isCancelled()) {
                                 dispose(produced);
@@ -1095,6 +1135,26 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         replacePreparedDrag(null);
     }
 
+    /**
+     * Background-safe freshness predicate for a listed archive: uses the {@link ArchiveWatch} when
+     * available, or falls back to verifying the full content stamp recorded during listing (never
+     * returning an unconditional {@code true}).
+     */
+    static java.util.function.BooleanSupplier listingFreshness(
+            Path originalArchive, ArchiveWatch watch, String fallbackStamp) {
+        if (watch != null) return watch::isUnchanged;
+        if (fallbackStamp == null || fallbackStamp.isEmpty()) return () -> false;
+        return () -> {
+            try {
+                return fallbackStamp.equals(
+                        cn.shed4329.onezip.engine.ArchiveEntryExport.contentStamp(
+                                originalArchive, null));
+            } catch (java.io.IOException unreadable) {
+                return false;
+            }
+        };
+    }
+
     private void open(ArchiveEngine.ArchiveItem item) {
         if (directory != null && item != null) {
             var next = directory.folder(item);
@@ -1104,14 +1164,13 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                     reloadCurrentFolder();
                     return;
                 }
-                ArchiveWatch watch = listingWatch;
                 Path source = listedSource != null ? listedSource : selected;
                 documents.open(
                         source,
                         item,
                         activeCharset,
                         sessionPassword,
-                        watch == null ? () -> true : watch::isUnchanged);
+                        listingFreshness(selected, listingWatch, listedStamp));
             }
         }
     }

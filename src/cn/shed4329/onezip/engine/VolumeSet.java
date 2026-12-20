@@ -53,16 +53,32 @@ final class VolumeSet {
         return name;
     }
 
-    /** Deterministic, bounded-length (51 ASCII chars), case-folded lock path for a volume set. */
+    /**
+     * Deterministic, bounded-length, case-folded reusable lock path in {@code java.io.tmpdir}. Lock
+     * files are never unlinked so concurrent processes always synchronize on the same inode.
+     */
     static Path splitLockPath(Path volumeBase) throws IOException {
         Path normalized = volumeBase.toAbsolutePath().normalize();
-        String lower = normalized.getFileName().toString().toLowerCase(Locale.ROOT);
+        Path parent = normalized.getParent();
+        Path canonicalParent = parent;
+        if (parent != null && Files.exists(parent)) {
+            try {
+                canonicalParent = parent.toRealPath();
+            } catch (IOException ignored) {
+            }
+        }
+        String key =
+                (canonicalParent == null ? "" : canonicalParent.toString().toLowerCase(Locale.ROOT))
+                        + "|"
+                        + normalized.getFileName().toString().toLowerCase(Locale.ROOT);
         try {
             byte[] hash =
                     java.security.MessageDigest.getInstance("SHA-256")
-                            .digest(lower.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            .digest(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             String hex = HexFormat.of().formatHex(hash).substring(0, 32);
-            return normalized.resolveSibling(".onezip-split-" + hex + ".lock");
+            Path lockDir = Path.of(System.getProperty("java.io.tmpdir"), "onezip-split-locks");
+            Files.createDirectories(lockDir);
+            return lockDir.resolve("split-" + hex + ".lock");
         } catch (java.security.NoSuchAlgorithmException impossible) {
             throw new IOException(impossible);
         }
@@ -124,13 +140,14 @@ final class VolumeSet {
         return String.format(Locale.ROOT, "%s.%c%02d", base, index < 100 ? 'r' : 's', index % 100);
     }
 
-    /** Case-insensitive lookup of one sibling file name. */
+    /** Case-insensitive lookup of one sibling file name using {@link Locale#ROOT} folding. */
     private static Path find(Path directory, String name) throws IOException {
         Path direct = directory.resolve(name);
         if (Files.isRegularFile(direct)) return direct;
+        String lower = name.toLowerCase(Locale.ROOT);
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
             for (Path candidate : entries)
-                if (candidate.getFileName().toString().equalsIgnoreCase(name)
+                if (candidate.getFileName().toString().toLowerCase(Locale.ROOT).equals(lower)
                         && Files.isRegularFile(candidate)) return candidate;
         }
         return null;
@@ -193,6 +210,26 @@ final class VolumeSet {
             if (find(directory, base + ".r00") != null) return oldRar(directory, base, cancel);
         }
         return List.of(absolute);
+    }
+
+    /** Full content stamp across all members; used as background fallback if watching fails. */
+    static String contentStamp(Path path, BooleanSupplier cancel) throws IOException {
+        if (path == null || path.getFileName() == null || !Files.isRegularFile(path)) return "";
+        List<Path> files = members(path, cancel);
+        StringBuilder out = new StringBuilder();
+        for (Path member : files) {
+            ReadSupport.check(cancel);
+            if (!Files.isRegularFile(member)) return "";
+            out.append(member.toAbsolutePath())
+                    .append('|')
+                    .append(Files.size(member))
+                    .append('|')
+                    .append(Files.getLastModifiedTime(member).toMillis())
+                    .append('|')
+                    .append(fingerprint(member, cancel))
+                    .append('\n');
+        }
+        return out.toString();
     }
 
     private static String fingerprint(Path volume, BooleanSupplier cancel) throws IOException {
@@ -341,11 +378,12 @@ final class VolumeSet {
                     }
                 }
             }
-            ReadSupport.check(cancel);
             for (int i = 0; i < volumes.size(); i++) {
-                Files.move(tempVolumes.get(i), volumes.get(i));
+                ReadSupport.check(cancel);
+                publishNoOverwrite(tempVolumes.get(i), volumes.get(i));
                 published.add(volumes.get(i));
             }
+            ReadSupport.check(cancel);
             Files.delete(archive);
             done = true;
         } catch (IOException ex) {
@@ -378,15 +416,21 @@ final class VolumeSet {
                     if (lockChannel != null) lockChannel.close();
                 } catch (IOException ignored) {
                 }
+                // Keep the reusable lock file in place; unlinking it could let another process
+                // create a second inode and bypass mutual exclusion while a waiter is acquiring it.
                 ACTIVE_SPLIT_LOCKS.remove(namespaceLock);
-                // Lock-file deletion is best-effort and must never overwrite a committed split.
-                try {
-                    Files.deleteIfExists(namespaceLock);
-                } catch (IOException ignored) {
-                    namespaceLock.toFile().deleteOnExit();
-                }
             }
         }
         return List.copyOf(volumes);
+    }
+
+    /** Atomically publishes {@code staged} to {@code target} without ever overwriting an existing file. */
+    private static void publishNoOverwrite(Path staged, Path target) throws IOException {
+        try {
+            Files.createLink(target, staged);
+            Files.deleteIfExists(staged);
+        } catch (UnsupportedOperationException noHardLinks) {
+            Files.move(staged, target);
+        }
     }
 }

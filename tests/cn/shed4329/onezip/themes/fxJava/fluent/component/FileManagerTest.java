@@ -325,4 +325,48 @@ class FileManagerTest {
             Files.deleteIfExists(root);
         }
     }
+
+    @Test void watchFallbackStampStillRejectsStaleListingWhenSourceChanges() throws Exception {
+        Path src1 = Files.createDirectory(temp.resolve("wf1"));
+        Path src2 = Files.createDirectory(temp.resolve("wf2"));
+        Files.writeString(src1.resolve("doc.txt"), "watchless-v1-111");
+        Files.writeString(src2.resolve("doc.txt"), "watchless-v2-222");
+        Path zip = temp.resolve("watchless.zip");
+        Path replacement = temp.resolve("watchless-new.zip");
+        new ArchiveEngine()
+                .compress(List.of(src1.resolve("doc.txt")), zip, ArchiveEngine.Format.ZIP, 0, null, null, null, 1);
+        new ArchiveEngine()
+                .compress(List.of(src2.resolve("doc.txt")), replacement, ArchiveEngine.Format.ZIP, 0, null, null, null, 1);
+
+        // Missing both watcher and fallback stamp is never treated as valid.
+        assertFalse(ZipEntryPreview.listingFreshness(zip, null, null).getAsBoolean());
+
+        String stamp = cn.shed4329.onezip.engine.ArchiveEntryExport.contentStamp(zip, null);
+        var freshness = ZipEntryPreview.listingFreshness(zip, null, stamp);
+        assertTrue(freshness.getAsBoolean());
+
+        // Replace with same size and preserved mtime; fallback stamp must reject stale listing.
+        var mtime = Files.getLastModifiedTime(zip);
+        byte[] next = Files.readAllBytes(replacement);
+        assertEquals(Files.size(zip), next.length);
+        Files.write(zip, next);
+        Files.setLastModifiedTime(zip, mtime);
+        assertFalse(freshness.getAsBoolean());
+
+        List<ArchiveEngine.ArchiveItem> items = new ArchiveEngine().list(zip, null, null);
+        Path root = Files.createTempDirectory(temp, "drag-wf-");
+        assertThrows(
+                IOException.class,
+                () ->
+                        ZipEntryPreview.PreparedDrag.prepare(
+                                zip,
+                                items,
+                                root,
+                                StandardCharsets.UTF_8,
+                                new char[0],
+                                null,
+                                64L * 1024 * 1024,
+                                freshness));
+        Files.deleteIfExists(root);
+    }
 }

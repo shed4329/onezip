@@ -44,6 +44,20 @@ public final class ArchiveEntryExport {
         return java.util.List.copyOf(VolumeSet.members(archive, cancelled));
     }
 
+    /**
+     * Computes a full content stamp across {@code archive} and all of its volume members. Intended
+     * for background verification when filesystem watching is unavailable.
+     *
+     * @param archive archive path (single file or any volume of a set)
+     * @param cancelled optional cooperative cancellation predicate
+     * @return opaque content stamp, or empty if the archive is missing
+     * @throws IOException if reading metadata or volume contents fails or is cancelled
+     */
+    public static String contentStamp(Path archive, BooleanSupplier cancelled) throws IOException {
+        Objects.requireNonNull(archive);
+        return VolumeSet.contentStamp(archive, cancelled);
+    }
+
     /** Uses the default interactive size limit; see the explicit-limit overload. */
     public static Path export(
             Path archive,
