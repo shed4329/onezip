@@ -38,7 +38,8 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
             ArchiveDirectory directory,
             String comment,
             java.nio.charset.Charset charset,
-            ArchiveWatch watch) {}
+            ArchiveWatch watch,
+            Path resolvedSource) {}
 
     private final javafx.beans.property.ReadOnlyIntegerWrapper selectionCount =
             new javafx.beans.property.ReadOnlyIntegerWrapper();
@@ -69,6 +70,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                     new ThreadPoolExecutor.DiscardOldestPolicy());
     private Task<Listing> current;
     private ArchiveWatch listingWatch;
+    private Path listedSource;
     private Task<PreparedDrag> dragTask;
     private PreparedDrag preparedDrag;
     private boolean documentBusy, dragBusy;
@@ -446,6 +448,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         documents.reset();
         resetDrag();
         replaceListingWatch(null);
+        listedSource = null;
         Arrays.fill(sessionPassword, '\0');
         sessionPassword = password.clone();
         restorePath = "";
@@ -479,12 +482,20 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                     protected Listing call() throws Exception {
                         ArchiveWatch watch = null;
                         try {
-                            watch = ArchiveWatch.start(source, this::isCancelled);
-                            producedWatch.set(watch);
+                            try {
+                                watch = ArchiveWatch.start(source, this::isCancelled);
+                                producedWatch.set(watch);
+                            } catch (java.io.IOException unwatchable) {
+                                // Browsing stays functional even when directory watching is denied.
+                                watch = null;
+                            }
+                            Path snapshot =
+                                    cn.shed4329.onezip.engine.ArchiveEntryExport.resolveArchive(
+                                            source, this::isCancelled);
                             java.nio.charset.Charset encoding =
                                     automatic
                                             ? cn.shed4329.onezip.engine.ZipFilenameEncoding.detect(
-                                                    source,
+                                                    snapshot,
                                                     fallback,
                                                     cn.shed4329.onezip.setting.ExtractionPreferences
                                                             .macCharset(),
@@ -494,7 +505,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                                             : fallback;
                             var result =
                                     engine.listArchive(
-                                            source, password, this::isCancelled, encoding);
+                                            snapshot, password, this::isCancelled, encoding);
                             if (isCancelled()) {
                                 closeWatch(producedWatch);
                                 return null;
@@ -504,7 +515,8 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                                             result.entries(), this::isCancelled),
                                     result.comment(),
                                     encoding,
-                                    watch);
+                                    watch,
+                                    snapshot);
                         } catch (Exception failure) {
                             closeWatch(producedWatch);
                             throw failure;
@@ -527,6 +539,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                     }
                     busy(false);
                     replaceListingWatch(producedWatch.getAndSet(null));
+                    listedSource = task.getValue().resolvedSource();
                     activeCharset = task.getValue().charset();
                     directory = task.getValue().directory();
                     archiveComment.setText(task.getValue().comment());
@@ -1086,8 +1099,20 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         if (directory != null && item != null) {
             var next = directory.folder(item);
             if (next != null) navigate(next);
-            else if (!item.directory() && selected != null)
-                documents.open(selected, item, activeCharset, sessionPassword);
+            else if (!item.directory() && selected != null) {
+                if (listingWatch != null && !listingWatch.isUnchanged()) {
+                    reloadCurrentFolder();
+                    return;
+                }
+                ArchiveWatch watch = listingWatch;
+                Path source = listedSource != null ? listedSource : selected;
+                documents.open(
+                        source,
+                        item,
+                        activeCharset,
+                        sessionPassword,
+                        watch == null ? () -> true : watch::isUnchanged);
+            }
         }
     }
 

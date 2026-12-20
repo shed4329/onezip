@@ -59,6 +59,15 @@ final class ArchiveDocumentOpener implements AutoCloseable {
         return !BLOCKED_EXTENSIONS.contains(leaf.substring(dot + 1).toLowerCase(Locale.ROOT));
     }
     void open(Path archive, ArchiveEngine.ArchiveItem item, Charset charset, char[] password) {
+        open(archive, item, charset, password, () -> true);
+    }
+
+    void open(
+            Path archive,
+            ArchiveEngine.ArchiveItem item,
+            Charset charset,
+            char[] password,
+            java.util.function.BooleanSupplier unchanged) {
         if (closed || current != null) return;
         if (!supported(item.name())) {
             status.accept(t("document.unsupported"));
@@ -66,6 +75,10 @@ final class ArchiveDocumentOpener implements AutoCloseable {
         }
         if (item.size() > 128L * 1024 * 1024) {
             status.accept(t("document.tooLarge"));
+            return;
+        }
+        if (unchanged != null && !unchanged.getAsBoolean()) {
+            status.accept(t("document.failed") + "Archive changed; reopen its file list");
             return;
         }
         char[] owned = password.clone();
@@ -80,6 +93,8 @@ final class ArchiveDocumentOpener implements AutoCloseable {
                         }
                         Path file = null;
                         try {
+                            if (unchanged != null && !unchanged.getAsBoolean())
+                                throw new IOException("Archive changed; reopen its file list");
                             Path target =
                                     Path.of(System.getProperty("java.io.tmpdir"))
                                             .resolve("onezip-open-" + UUID.randomUUID());
@@ -92,6 +107,8 @@ final class ArchiveDocumentOpener implements AutoCloseable {
                                             secret,
                                             this::isCancelled,
                                             128L * 1024 * 1024);
+                            if (unchanged != null && !unchanged.getAsBoolean())
+                                throw new IOException("Archive changed; reopen its file list");
                             // JVM deletes in reverse registration order. Register only our own two
                             // paths.
                             target.toFile().deleteOnExit();

@@ -298,9 +298,10 @@ public final class ArchiveDialogs {
         CheckBox expandTar = new CheckBox(t("extraction.option.expandTar"));
         expandTar.setId("extract-expand-tar");
         expandTar.setSelected(cn.shed4329.onezip.setting.ExtractionPreferences.expandTar());
+        ArchiveEngine.Format effectiveFormat = ArchiveEngine.readableFormat(lower);
         boolean compoundTar =
-                ArchiveEngine.tarFormat(ArchiveEngine.outputFormat(lower))
-                        && ArchiveEngine.outputFormat(lower) != ArchiveEngine.Format.TAR;
+                ArchiveEngine.tarFormat(effectiveFormat)
+                        && effectiveFormat != ArchiveEngine.Format.TAR;
         expandTar.setVisible(compoundTar);
         expandTar.setManaged(compoundTar);
         expandTar.setTooltip(new Tooltip(t("extraction.help.expandTar")));

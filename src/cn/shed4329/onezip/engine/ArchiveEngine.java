@@ -84,6 +84,11 @@ public final class ArchiveEngine {
                 || VolumeSet.isVolumeName(n);
     }
 
+    /** Infers the underlying writable format, including raw split volumes like {@code .tar.gz.001}. */
+    public static Format readableFormat(String name) {
+        return outputFormat(VolumeSet.baseArchiveName(name));
+    }
+
     /**
      * An archive-relative entry without resolving it against the host filesystem.
      *

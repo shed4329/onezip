@@ -568,31 +568,40 @@ class VolumeSetTest {
     }
 
     @Test
-    void splitRefusesConcurrentNamespaceLockWithoutWritingVolumes() throws Exception {
+    void splitLockIsCaseFoldedBoundedLengthAndRecoversFromStaleLockFile() throws Exception {
         Path root = sourceTree();
-        Path output = temp.resolve("locked.zip");
-        Path lock = temp.resolve(".locked.zip.onezip-split.lock");
-        Files.createFile(lock);
-        try {
-            assertThrows(
-                    FileAlreadyExistsException.class,
-                    () ->
-                            new ArchiveEngine()
-                                    .compress(
-                                            List.of(root),
-                                            output,
-                                            ArchiveEngine.Format.ZIP,
-                                            0,
-                                            null,
-                                            null,
-                                            null,
-                                            1,
-                                            "",
-                                            200_000));
-            assertFalse(Files.exists(output));
-            assertFalse(Files.exists(temp.resolve("locked.zip.001")));
-        } finally {
-            Files.deleteIfExists(lock);
-        }
+        // Case variants map to the exact same bounded-length lock file.
+        Path lowerLock = VolumeSet.splitLockPath(temp.resolve("set.zip"));
+        Path upperLock = VolumeSet.splitLockPath(temp.resolve("SET.zip"));
+        assertEquals(lowerLock, upperLock);
+
+        // Long basename (230 ASCII chars) still gets a 51-char lock filename.
+        String longBase = "a".repeat(226) + ".zip";
+        Path longLock = VolumeSet.splitLockPath(temp.resolve(longBase));
+        assertTrue(longLock.getFileName().toString().length() <= 64);
+
+        // A stale lock file left behind after an abnormal process exit (unlocked) does not block
+        // retrying with the same output name.
+        Path output = temp.resolve("recover.zip");
+        Path staleLock = VolumeSet.splitLockPath(output);
+        Files.createFile(staleLock);
+        Path first =
+                new ArchiveEngine()
+                        .compress(
+                                List.of(root),
+                                output,
+                                ArchiveEngine.Format.ZIP,
+                                0,
+                                null,
+                                null,
+                                null,
+                                1,
+                                "",
+                                200_000);
+        assertEquals("recover.zip.001", first.getFileName().toString());
+        assertTrue(Files.isRegularFile(first));
+
+        // Compound TAR volume names still report their underlying compound format.
+        assertEquals(ArchiveEngine.Format.TAR_GZIP, ArchiveEngine.readableFormat("backup.tar.gz.001"));
     }
 }

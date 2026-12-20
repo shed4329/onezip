@@ -30,6 +30,10 @@ final class VolumeSet {
 
     private static final Map<Path, Joined> CACHE = new HashMap<>();
 
+    /** In-JVM guard complementing OS {@link java.nio.channels.FileLock} (which is per-process). */
+    private static final Set<Path> ACTIVE_SPLIT_LOCKS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     private VolumeSet() {}
 
     /** True for names that denote a volume of a set (not an ordinary single file). */
@@ -38,6 +42,30 @@ final class VolumeSet {
         Matcher numbered = NUMBERED.matcher(lower);
         if (numbered.matches()) return ArchiveEngine.readableName(numbered.group(1));
         return RAR_PART.matcher(lower).matches() || RAR_OLD.matcher(lower).matches();
+    }
+
+    /** Strips a raw numbered volume suffix ({@code .001}) to expose the underlying archive name. */
+    static String baseArchiveName(String name) {
+        if (name == null) return "";
+        Matcher numbered = NUMBERED.matcher(name);
+        if (numbered.matches() && ArchiveEngine.readableName(numbered.group(1)))
+            return numbered.group(1);
+        return name;
+    }
+
+    /** Deterministic, bounded-length (51 ASCII chars), case-folded lock path for a volume set. */
+    static Path splitLockPath(Path volumeBase) throws IOException {
+        Path normalized = volumeBase.toAbsolutePath().normalize();
+        String lower = normalized.getFileName().toString().toLowerCase(Locale.ROOT);
+        try {
+            byte[] hash =
+                    java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(lower.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String hex = HexFormat.of().formatHex(hash).substring(0, 32);
+            return normalized.resolveSibling(".onezip-split-" + hex + ".lock");
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IOException(impossible);
+        }
     }
 
     /** Returns {@code source} itself, or a joined single-file view when it belongs to a volume set. */
@@ -267,23 +295,42 @@ final class VolumeSet {
                             volumeBase.getFileName()
                                     + "."
                                     + String.format(Locale.ROOT, "%0" + width + "d", i)));
-        // Reserve the entire numbered namespace for volumeBase so two concurrent split jobs with
-        // different padding widths (.001 vs .0001) cannot both pass preflight and interleave.
-        Path namespaceLock =
-                volumeBase.resolveSibling("." + volumeBase.getFileName() + ".onezip-split.lock");
-        Files.createFile(namespaceLock);
-        List<Path> written = new ArrayList<>();
+        // Reserve the entire case-insensitive numbered namespace for volumeBase with a bounded-
+        // length OS FileLock (automatically released if the process terminates abnormally) plus an
+        // in-JVM set so concurrent splits with different cases or padding widths cannot interleave.
+        Path namespaceLock = splitLockPath(volumeBase);
+        if (!ACTIVE_SPLIT_LOCKS.add(namespaceLock))
+            throw new FileAlreadyExistsException(volumes.getFirst().toString());
+        java.nio.channels.FileChannel lockChannel = null;
+        java.nio.channels.FileLock lock = null;
+        Path outputDir = volumeBase.toAbsolutePath().normalize().getParent();
+        List<Path> tempVolumes = new ArrayList<>();
+        List<Path> published = new ArrayList<>();
         boolean done = false;
+        IOException primaryFailure = null;
         try {
+            lockChannel =
+                    java.nio.channels.FileChannel.open(
+                            namespaceLock,
+                            StandardOpenOption.CREATE,
+                            StandardOpenOption.WRITE);
+            try {
+                lock = lockChannel.tryLock();
+            } catch (java.nio.channels.OverlappingFileLockException busy) {
+                lock = null;
+            }
+            if (lock == null) throw new FileAlreadyExistsException(volumes.getFirst().toString());
             requireNoVolumes(volumeBase);
+            // Stage each volume in a private temp file (0600 on POSIX) so permissions match the
+            // single-file staging path, then publish all volumes atomically.
             try (InputStream in = Files.newInputStream(archive)) {
                 byte[] buffer = new byte[1 << 20];
-                for (Path volume : volumes) {
+                for (int i = 0; i < volumes.size(); i++) {
                     long remaining = Math.min(size, total);
                     total -= remaining;
-                    try (OutputStream out =
-                            Files.newOutputStream(volume, StandardOpenOption.CREATE_NEW)) {
-                        written.add(volume);
+                    Path staged = Files.createTempFile(outputDir, ".onezip-vol-", ".part");
+                    tempVolumes.add(staged);
+                    try (OutputStream out = Files.newOutputStream(staged)) {
                         while (remaining > 0) {
                             ReadSupport.check(cancel);
                             int n = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
@@ -295,13 +342,49 @@ final class VolumeSet {
                 }
             }
             ReadSupport.check(cancel);
+            for (int i = 0; i < volumes.size(); i++) {
+                Files.move(tempVolumes.get(i), volumes.get(i));
+                published.add(volumes.get(i));
+            }
             Files.delete(archive);
             done = true;
+        } catch (IOException ex) {
+            primaryFailure = ex;
+            throw ex;
         } finally {
             try {
-                if (!done) for (Path volume : written) Files.deleteIfExists(volume);
+                if (!done) {
+                    for (Path staged : tempVolumes) {
+                        try {
+                            Files.deleteIfExists(staged);
+                        } catch (IOException cleanup) {
+                            if (primaryFailure != null) primaryFailure.addSuppressed(cleanup);
+                        }
+                    }
+                    for (Path volume : published) {
+                        try {
+                            Files.deleteIfExists(volume);
+                        } catch (IOException cleanup) {
+                            if (primaryFailure != null) primaryFailure.addSuppressed(cleanup);
+                        }
+                    }
+                }
             } finally {
-                Files.deleteIfExists(namespaceLock);
+                try {
+                    if (lock != null && lock.isValid()) lock.release();
+                } catch (IOException ignored) {
+                }
+                try {
+                    if (lockChannel != null) lockChannel.close();
+                } catch (IOException ignored) {
+                }
+                ACTIVE_SPLIT_LOCKS.remove(namespaceLock);
+                // Lock-file deletion is best-effort and must never overwrite a committed split.
+                try {
+                    Files.deleteIfExists(namespaceLock);
+                } catch (IOException ignored) {
+                    namespaceLock.toFile().deleteOnExit();
+                }
             }
         }
         return List.copyOf(volumes);
