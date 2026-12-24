@@ -59,6 +59,7 @@ final class SevenZAesInputStream extends InputStream {
         this.in = in;
         this.cancel = cancel;
         remaining = size;
+        if (password == null || password.length == 0) throw new ArchivePasswordException(false);
         int[] shape = shape(properties);
         int cycles = shape[0], saltSize = shape[1], ivSize = shape[2], offset = shape[3];
         byte[] salt = Arrays.copyOfRange(properties, offset, offset + saltSize);
@@ -136,7 +137,7 @@ final class SevenZAesInputStream extends InputStream {
             if (!verified) {
                 if (plain != null)
                     for (int i = index; i < 16; i++)
-                        if (plain[i] != 0) throw new IOException("7z AES padding 不符，密碼錯誤或資料損壞");
+                        if (plain[i] != 0) throw new ArchivePasswordException(true);
                 if (in.read() != -1) throw new IOException("7z AES 密文長度不符");
                 verified = true;
             }

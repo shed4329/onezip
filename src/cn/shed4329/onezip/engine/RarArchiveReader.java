@@ -150,11 +150,30 @@ final class RarArchiveReader implements ArchiveReader {
             entries = files.stream().map(File::entry).toList();
             groups = makeGroups();
             index();
+        } catch (ArchivePasswordException e) {
+            try {
+                close();
+            } catch (IOException close) {
+                e.addSuppressed(close);
+            }
+            throw e;
         } catch (IOException | RuntimeException e) {
             try {
                 close();
             } catch (IOException close) {
                 e.addSuppressed(close);
+            }
+            if (e instanceof InterruptedIOException) throw e;
+            if (e instanceof IOException io) {
+                boolean supplied = password != null && password.length != 0;
+                try {
+                    if (headersEncrypted(path, cancel))
+                        throw new ArchivePasswordException(supplied, io);
+                } catch (ArchivePasswordException passwordError) {
+                    throw passwordError;
+                } catch (IOException ignored) {
+                    // Keep the original parse error when header probing also fails.
+                }
             }
             throw e;
         }
@@ -175,6 +194,7 @@ final class RarArchiveReader implements ArchiveReader {
     private RarCrypto.Keys keys(RarCrypto.Info info) throws IOException {
         RarCrypto.Keys key = keyCache.get(info);
         if (key == null) {
+            if (password == null || password.length == 0) throw new ArchivePasswordException(false);
             key = RarCrypto.derive(info, password, cancel);
             if (keyCache.size() >= 16) {
                 for (var old : keyCache.values()) wipe(old);
@@ -679,10 +699,117 @@ final class RarArchiveReader implements ArchiveReader {
             }
             RarCrypto.Keys hashKey = key != null && f.crypto.mac() ? key : null;
             data = RarCrypto.verified(data, f.entry.size(), f.crc, f.hash, hashKey, cancel);
+            if (f.crypto != null && f.crypto.check() == null) data = passwordAware(data);
         }
         active = data;
         activeIndex = index;
         return data;
+    }
+
+    boolean contentEncrypted() {
+        for (File file : files) if (file.crypto != null) return true;
+        return false;
+    }
+
+    /**
+     * Detects encrypted RAR headers without a password. Content-only encryption returns {@code
+     * false}.
+     */
+    static boolean headersEncrypted(Path path, BooleanSupplier cancel) throws IOException {
+        try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "r")) {
+            ReadSupport.check(cancel);
+            byte[] magic = new byte[7];
+            file.readFully(magic);
+            if (!Arrays.equals(Arrays.copyOf(magic, 6), new byte[] {82, 97, 114, 33, 26, 7}))
+                throw RarCodec.bad("檔案簽名無效");
+            boolean five = magic[6] == 1;
+            if (five) {
+                if (file.read() != 0) throw RarCodec.bad("RAR5 簽名無效");
+                return rar5HeadersEncrypted(file, cancel);
+            }
+            if (magic[6] != 0) throw RarCodec.bad("不支援的簽名版本");
+            return rar4HeadersEncrypted(file, cancel);
+        }
+    }
+
+    private static boolean rar5HeadersEncrypted(RandomAccessFile file, BooleanSupplier cancel)
+            throws IOException {
+        ReadSupport.check(cancel);
+        file.readFully(new byte[4]);
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        long length = 0;
+        for (int i = 0; i < 3; i++) {
+            int b = file.read();
+            if (b < 0) throw new EOFException("壓縮資料截斷");
+            encoded.write(b);
+            if ((b & 128) == 0) {
+                length = vint(new ByteArrayInputStream(encoded.toByteArray()));
+                break;
+            }
+            if (i == 2) throw RarCodec.bad("標頭過大");
+        }
+        byte[] header = new byte[ReadSupport.count(length, 2 * 1024 * 1024)];
+        file.readFully(header);
+        ByteArrayInputStream h = new ByteArrayInputStream(header);
+        long type = vint(h);
+        return type == 4;
+    }
+
+    private static boolean rar4HeadersEncrypted(RandomAccessFile file, BooleanSupplier cancel)
+            throws IOException {
+        while (file.getFilePointer() < file.length()) {
+            ReadSupport.check(cancel);
+            leFile(file, 2);
+            int type = u8File(file), flags = (int) leFile(file, 2), length = (int) leFile(file, 2);
+            if (length < 7) throw RarCodec.bad("標頭長度無效（密碼錯誤或資料損壞）");
+            if (type == 0x73) return (flags & 128) != 0;
+            long headerStart = file.getFilePointer() - 7;
+            long packed = (flags & 0x8000) != 0 ? leFile(file, 4) : 0;
+            long next = ReadSupport.add(headerStart, length + packed);
+            if (next > file.length()) throw RarCodec.bad("標頭／資料超出檔案範圍");
+            file.seek(next);
+        }
+        throw RarCodec.bad("缺少主標頭");
+    }
+
+    private static int u8File(RandomAccessFile file) throws IOException {
+        int b = file.read();
+        if (b < 0) throw new EOFException("壓縮資料截斷");
+        return b;
+    }
+
+    private static long leFile(RandomAccessFile file, int n) throws IOException {
+        long v = 0;
+        for (int i = 0; i < n; i++) v |= (long) u8File(file) << (8 * i);
+        return v;
+    }
+
+    private static InputStream passwordAware(InputStream in) {
+        return new FilterInputStream(in) {
+            private IOException wrap(IOException error) {
+                if (error instanceof InterruptedIOException
+                        || error instanceof ArchivePasswordException) return error;
+                return new ArchivePasswordException(true, error);
+            }
+
+            @Override
+            public int read() throws IOException {
+                try {
+                    return in.read();
+                } catch (IOException error) {
+                    throw wrap(error);
+                }
+            }
+
+            @Override
+            public int read(byte[] b, int o, int n) throws IOException {
+                try {
+                    return in.read(b, o, n);
+                } catch (IOException error) {
+                    throw wrap(error);
+                }
+            }
+        };
     }
 
     private void finishActive() throws IOException {

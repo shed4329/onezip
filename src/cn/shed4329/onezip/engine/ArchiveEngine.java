@@ -636,6 +636,69 @@ public final class ArchiveEngine {
         }
     }
 
+    /** Whether an archive needs a password, and whether names themselves are encrypted. */
+    public enum EncryptionStatus {
+        NONE,
+        CONTENT,
+        HEADER
+    }
+
+    /**
+     * Inspects encryption metadata without decoding payloads or deriving keys.
+     *
+     * <p>TAR, GZIP, LZ4, XZ, BZIP2 and their TAR combinations return {@link EncryptionStatus#NONE}.
+     * ZIP, 7z and RAR report {@link EncryptionStatus#HEADER} when names cannot be listed without a
+     * password, {@link EncryptionStatus#CONTENT} when only file data is encrypted, otherwise {@link
+     * EncryptionStatus#NONE}. Volume sets are resolved first. Corrupt containers still throw {@link
+     * IOException}.
+     *
+     * @param charset legacy ZIP filename charset; encryption flags do not depend on decoded names
+     */
+    public EncryptionStatus detectEncryption(
+            Path archive, BooleanSupplier cancelled, java.nio.charset.Charset charset)
+            throws IOException {
+        Objects.requireNonNull(charset);
+        check(cancelled);
+        Path source = VolumeSet.resolve(archive, cancelled);
+        if (source.getFileName() == null) throw new IOException("請指定 ZIP、7z 或 RAR 檔案。");
+        String name = source.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (name.endsWith(".zip")) {
+            try (ZipArchiveReader reader = new ZipArchiveReader(source, new char[0], cancelled, charset)) {
+                return reader.encrypted() ? EncryptionStatus.CONTENT : EncryptionStatus.NONE;
+            }
+        }
+        if (name.endsWith(".7z")) {
+            if (SevenZArchiveReader.headerEncrypted(source, cancelled))
+                return EncryptionStatus.HEADER;
+            try (SevenZArchiveReader reader =
+                    new SevenZArchiveReader(source, new char[0], cancelled)) {
+                return reader.contentEncrypted()
+                        ? EncryptionStatus.CONTENT
+                        : EncryptionStatus.NONE;
+            }
+        }
+        if (name.endsWith(".rar") || name.endsWith(".rar5")) {
+            if (RarArchiveReader.headersEncrypted(source, cancelled))
+                return EncryptionStatus.HEADER;
+            try (RarArchiveReader reader = new RarArchiveReader(source, null, cancelled)) {
+                return reader.contentEncrypted()
+                        ? EncryptionStatus.CONTENT
+                        : EncryptionStatus.NONE;
+            }
+        }
+        Format format = outputFormat(name);
+        if (format == Format.TAR || singleStreamFormat(format) || tarFormat(format))
+            return EncryptionStatus.NONE;
+        throw new IOException("純 Java 模式支援 ZIP、7z、RAR／RAR5、TAR、GZIP、LZ4、XZ、BZIP2 及其 TAR 格式。");
+    }
+
+    /** Detects encryption with the default legacy ZIP filename charset. */
+    public EncryptionStatus detectEncryption(Path archive, BooleanSupplier cancelled)
+            throws IOException {
+        return detectEncryption(
+                archive, cancelled, java.nio.charset.Charset.forName("IBM437"));
+    }
+
     /** Container metadata; GZIP streams must be decoded to index their contents. */
     public List<ArchiveItem> list(Path archive, char[] password, BooleanSupplier cancelled)
             throws IOException {
