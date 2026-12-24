@@ -83,10 +83,12 @@ class EncryptionDetectionTest {
                 ArchiveEngine.EncryptionStatus.CONTENT, engine.detectEncryption(zipCrypto, null));
 
         Path mixed = temp.resolve("mixed.zip");
+        Path encryptedCopy = Files.writeString(temp.resolve("secret-encrypted.txt"), "secret");
         try (var writer = new net.lingala.zip4j.ZipFile(mixed.toFile(), "pw".toCharArray())) {
             writer.addFile(source.toFile());
-            writer.addFile(source.toFile(), parameters);
+            writer.addFile(encryptedCopy.toFile(), parameters);
         }
+        assertEquals(2, engine.list(mixed, "pw".toCharArray(), null).size());
         assertEquals(ArchiveEngine.EncryptionStatus.CONTENT, engine.detectEncryption(mixed, null));
     }
 
@@ -112,13 +114,20 @@ class EncryptionDetectionTest {
             out.write("seven".getBytes());
             out.closeArchiveEntry();
         }
-        ArchiveEngine.EncryptionStatus status = engine.detectEncryption(content, null);
-        assertTrue(
-                status == ArchiveEngine.EncryptionStatus.CONTENT
-                        || status == ArchiveEngine.EncryptionStatus.HEADER,
-                status.name());
-        if (status == ArchiveEngine.EncryptionStatus.CONTENT)
-            assertEquals(1, engine.list(content, null, null).size());
+        assertEquals(
+                ArchiveEngine.EncryptionStatus.CONTENT, engine.detectEncryption(content, null));
+        assertEquals(1, engine.list(content, null, null).size());
+        ArchivePasswordException contentWrong =
+                assertThrows(
+                        ArchivePasswordException.class,
+                        () ->
+                                engine.extract(
+                                        content,
+                                        temp.resolve("content-wrong"),
+                                        "bad".toCharArray(),
+                                        null,
+                                        null));
+        assertTrue(contentWrong.wrongPassword());
     }
 
     @Test
@@ -255,6 +264,44 @@ class EncryptionDetectionTest {
                                         null,
                                         null));
         assertTrue(rarWrong.wrongPassword());
+
+        for (String name :
+                List.of(
+                        "junrar-password-rar4-password-junrar.rar",
+                        "junrar-rar5unpack-m3-enc-p.rar")) {
+            ArchivePasswordException compressedWrong =
+                    assertThrows(
+                            ArchivePasswordException.class,
+                            () ->
+                                    engine.extract(
+                                            RAR.resolve(name),
+                                            temp.resolve(name + "-wrong"),
+                                            "bad".toCharArray(),
+                                            null,
+                                            null));
+            assertTrue(compressedWrong.wrongPassword(), name);
+        }
+    }
+
+    @Test
+    void damagedRarHeadersAreCorruptionRatherThanEncryption() throws Exception {
+        byte[] rar4 = Files.readAllBytes(RAR.resolve("test_read_format_rar.safe.rar"));
+        rar4[10] ^= (byte) 0x80;
+        Path damaged4 = temp.resolve("damaged-rar4.rar");
+        Files.write(damaged4, rar4);
+        IOException rar4Error =
+                assertThrows(IOException.class, () -> engine.detectEncryption(damaged4, null));
+        assertFalse(rar4Error instanceof ArchivePasswordException);
+
+        byte[] rar5 = Files.readAllBytes(RAR.resolve("test_read_format_rar5_compressed.rar"));
+        int header = 13;
+        assertEquals(1, rar5[header] & 255);
+        rar5[header] = 4;
+        Path damaged5 = temp.resolve("damaged-rar5.rar");
+        Files.write(damaged5, rar5);
+        IOException rar5Error =
+                assertThrows(IOException.class, () -> engine.detectEncryption(damaged5, null));
+        assertFalse(rar5Error instanceof ArchivePasswordException);
     }
 
     @Test

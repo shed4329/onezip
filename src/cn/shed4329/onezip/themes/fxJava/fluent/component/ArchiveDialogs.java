@@ -19,9 +19,12 @@ import jfxtras.styles.jmetro.Style;
 import cn.shed4329.onezip.engine.ArchivePasswordException;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 
 /** Compression and extraction dialogs wired to the Java engine, not native services. */
@@ -336,6 +339,8 @@ public final class ArchiveDialogs {
         launch.setId("extract-start");
         char[] reused =
                 initialPassword == null ? new char[0] : initialPassword.clone();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        AtomicBoolean launching = new AtomicBoolean();
         launch.addEventFilter(
                 javafx.event.ActionEvent.ACTION,
                 e -> {
@@ -360,10 +365,16 @@ public final class ArchiveDialogs {
                                                         new ArchiveEngine()
                                                                 .detectEncryption(
                                                                         archive,
-                                                                        () -> false,
+                                                                        cancelled::get,
                                                                         charset);
                                                 javafx.application.Platform.runLater(
                                                         () -> {
+                                                            if (cancelled.get()
+                                                                    || !prompt.isShowing()) {
+                                                                Arrays.fill(session, '\0');
+                                                                return;
+                                                            }
+                                                            launching.set(true);
                                                             prompt.close();
                                                             beginExtraction(
                                                                     owner,
@@ -383,6 +394,9 @@ public final class ArchiveDialogs {
                                                 Arrays.fill(session, '\0');
                                                 javafx.application.Platform.runLater(
                                                         () -> {
+                                                            if (cancelled.get()
+                                                                    || !prompt.isShowing())
+                                                                return;
                                                             launch.setDisable(false);
                                                             validation.setText(
                                                                     failure.getMessage());
@@ -397,7 +411,11 @@ public final class ArchiveDialogs {
                         validation.setText(failure.getMessage());
                     }
                 });
-        prompt.setOnHidden(e -> Arrays.fill(reused, '\0'));
+        prompt.setOnHidden(
+                e -> {
+                    if (!launching.get()) cancelled.set(true);
+                    Arrays.fill(reused, '\0');
+                });
         WindowChrome.show(prompt);
         cn.shed4329.onezip.themes.fxJava.fluent.ThemeManager.register(
                 prompt.getDialogPane().getScene(), new JMetro(dark ? Style.DARK : Style.LIGHT));
@@ -541,12 +559,16 @@ public final class ArchiveDialogs {
                         : ArchiveTask.extract(archive, target, password, threads, charset);
         task.expandTar(expandTar);
         char[] remembered = password.clone();
+        BasicFileAttributes started = stamp(archive);
         task.setOnSucceeded(
                 e -> {
-                    if (onPasswordSuccess != null && remembered.length != 0)
+                    if (onPasswordSuccess != null
+                            && remembered.length != 0
+                            && sameArchive(archive, started))
                         onPasswordSuccess.accept(archive, remembered.clone());
                     Arrays.fill(remembered, '\0');
                 });
+        task.setOnCancelled(e -> Arrays.fill(remembered, '\0'));
         Stage progress =
                 showProgress(owner, task, t("task.extractPrefix") + archive.getFileName(), dark);
         task.exceptionProperty()
@@ -556,7 +578,7 @@ public final class ArchiveDialogs {
                             ArchivePasswordException passwordError =
                                     ArchivePasswordException.find(failure);
                             Arrays.fill(remembered, '\0');
-                            if (passwordError == null) return;
+                            if (passwordError == null || cleanupFailed(failure)) return;
                             javafx.application.Platform.runLater(
                                     () -> {
                                         progress.close();
@@ -574,6 +596,34 @@ public final class ArchiveDialogs {
                                     });
                         });
         Arrays.fill(password, '\0');
+    }
+
+    private static BasicFileAttributes stamp(Path archive) {
+        try {
+            return Files.readAttributes(archive, BasicFileAttributes.class);
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean sameArchive(Path archive, BasicFileAttributes started) {
+        if (started == null) return false;
+        try {
+            BasicFileAttributes now = Files.readAttributes(archive, BasicFileAttributes.class);
+            if (started.size() != now.size()
+                    || !started.lastModifiedTime().equals(now.lastModifiedTime())) return false;
+            return started.fileKey() == null
+                    || now.fileKey() == null
+                    || started.fileKey().equals(now.fileKey());
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean cleanupFailed(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause())
+            if (current.getSuppressed().length > 0) return true;
+        return false;
     }
 
     public static void showTest(Window owner, Path archive, boolean dark) {
@@ -836,8 +886,10 @@ public final class ArchiveDialogs {
                     action.setText(t("action.closeLegacy"));
                     action.setDisable(false);
                 });
+        var previousCancel = task.getOnCancelled();
         task.setOnCancelled(
                 e -> {
+                    if (previousCancel != null) previousCancel.handle(e);
                     stop.run();
                     openFolder.setDisable(true);
                     current.textProperty().unbind();

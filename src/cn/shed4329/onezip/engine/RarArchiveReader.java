@@ -131,6 +131,7 @@ final class RarArchiveReader implements ArchiveReader {
     private RarCodec.State state;
     private InputStream active;
     private int activeIndex = -1;
+    private boolean headersUnlocked;
 
     RarArchiveReader(Path path, char[] password, BooleanSupplier cancel) throws IOException {
         this.path = path;
@@ -167,7 +168,7 @@ final class RarArchiveReader implements ArchiveReader {
             if (e instanceof IOException io) {
                 boolean supplied = password != null && password.length != 0;
                 try {
-                    if (headersEncrypted(path, cancel))
+                    if (!headersUnlocked && headersEncrypted(path, cancel))
                         throw new ArchivePasswordException(supplied, io);
                 } catch (ArchivePasswordException passwordError) {
                     throw passwordError;
@@ -309,6 +310,7 @@ final class RarArchiveReader implements ArchiveReader {
             crc.update(sizeBytes, 0, sizeBytes.length);
             crc.update(header, 0, header.length);
             if (crc.value() != expected) throw RarCodec.bad("標頭 CRC 不符（密碼錯誤或資料損壞）");
+            if (headers != null) headersUnlocked = true;
             ByteArrayInputStream h = new ByteArrayInputStream(header);
             long type = vint(h),
                     flags = vint(h),
@@ -467,6 +469,7 @@ final class RarArchiveReader implements ArchiveReader {
             // The volume marker block is the fixed signature "Rar!"; its CRC field is not a real CRC.
             boolean marker = type == 0x72 && flags == 0x1a21 && length == 7 && expected == 0x6152;
             if (!marker && (Crc32.of(header) & 65535) != expected) throw RarCodec.bad("標頭 CRC 不符");
+            if (encryptedHeaders) headersUnlocked = true;
             ByteArrayInputStream h = new ByteArrayInputStream(header, 5, header.length - 5);
             long packed = (flags & 0x8000) != 0 ? ReadSupport.le(h, 4) : 0;
             if (type == 0x73) {
@@ -687,15 +690,25 @@ final class RarArchiveReader implements ArchiveReader {
                 if (!f.solid) state = null;
             } else {
                 if (state == null || !f.solid) state = new RarCodec.State(dictionary(index));
-                data =
-                        new RarCodec.Decoder(
-                                state,
-                                packed,
-                                f.entry.size(),
-                                five,
-                                f.version == 1,
-                                f.solid,
-                                cancel);
+                try {
+                    data =
+                            new RarCodec.Decoder(
+                                    state,
+                                    packed,
+                                    f.entry.size(),
+                                    five,
+                                    f.version == 1,
+                                    f.solid,
+                                    cancel);
+                } catch (IOException error) {
+                    if (f.crypto != null
+                            && f.crypto.check() == null
+                            && !(error instanceof InterruptedIOException)
+                            && !(error instanceof ArchivePasswordException))
+                        throw new ArchivePasswordException(
+                                password != null && password.length != 0, error);
+                    throw error;
+                }
             }
             RarCrypto.Keys hashKey = key != null && f.crypto.mac() ? key : null;
             data = RarCrypto.verified(data, f.entry.size(), f.crc, f.hash, hashKey, cancel);
@@ -735,7 +748,7 @@ final class RarArchiveReader implements ArchiveReader {
     private static boolean rar5HeadersEncrypted(RandomAccessFile file, BooleanSupplier cancel)
             throws IOException {
         ReadSupport.check(cancel);
-        file.readFully(new byte[4]);
+        long expected = leFile(file, 4);
         ByteArrayOutputStream encoded = new ByteArrayOutputStream();
         long length = 0;
         for (int i = 0; i < 3; i++) {
@@ -750,6 +763,11 @@ final class RarArchiveReader implements ArchiveReader {
         }
         byte[] header = new byte[ReadSupport.count(length, 2 * 1024 * 1024)];
         file.readFully(header);
+        Crc32 crc = new Crc32();
+        byte[] sizeBytes = encoded.toByteArray();
+        crc.update(sizeBytes, 0, sizeBytes.length);
+        crc.update(header, 0, header.length);
+        if (crc.value() != expected) throw RarCodec.bad("標頭 CRC 不符");
         ByteArrayInputStream h = new ByteArrayInputStream(header);
         long type = vint(h);
         return type == 4;
@@ -759,12 +777,31 @@ final class RarArchiveReader implements ArchiveReader {
             throws IOException {
         while (file.getFilePointer() < file.length()) {
             ReadSupport.check(cancel);
-            leFile(file, 2);
+            int expected = (int) leFile(file, 2);
             int type = u8File(file), flags = (int) leFile(file, 2), length = (int) leFile(file, 2);
             if (length < 7) throw RarCodec.bad("標頭長度無效（密碼錯誤或資料損壞）");
+            byte[] header = new byte[length - 2];
+            header[0] = (byte) type;
+            header[1] = (byte) flags;
+            header[2] = (byte) (flags >>> 8);
+            header[3] = (byte) length;
+            header[4] = (byte) (length >>> 8);
+            byte[] rest = new byte[length - 7];
+            file.readFully(rest);
+            System.arraycopy(rest, 0, header, 5, rest.length);
+            boolean marker = type == 0x72 && flags == 0x1a21 && length == 7 && expected == 0x6152;
+            if (!marker && (Crc32.of(header) & 65535) != expected) throw RarCodec.bad("標頭 CRC 不符");
             if (type == 0x73) return (flags & 128) != 0;
-            long headerStart = file.getFilePointer() - 7;
-            long packed = (flags & 0x8000) != 0 ? leFile(file, 4) : 0;
+            long headerStart = file.getFilePointer() - length;
+            long packed = 0;
+            if ((flags & 0x8000) != 0) {
+                if (rest.length < 4) throw RarCodec.bad("標頭長度無效（密碼錯誤或資料損壞）");
+                packed =
+                        (rest[0] & 255L)
+                                | (rest[1] & 255L) << 8
+                                | (rest[2] & 255L) << 16
+                                | (rest[3] & 255L) << 24;
+            }
             long next = ReadSupport.add(headerStart, length + packed);
             if (next > file.length()) throw RarCodec.bad("標頭／資料超出檔案範圍");
             file.seek(next);
