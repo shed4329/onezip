@@ -38,7 +38,7 @@ final class RarCrypto {
     }
 
     static Keys derive(Info info, char[] password, BooleanSupplier cancel) throws IOException {
-        if (password == null) throw RarCodec.bad("此壓縮檔需要密碼");
+        if (password == null) throw new ArchivePasswordException(false);
         if (password.length > 127) throw RarCodec.bad("RAR 密碼超過 127 個 UTF-16 字元");
         if (!info.five) return derive4(info, password, cancel);
         if (info.exponent < 0 || info.exponent > 24) throw RarCodec.bad("RAR5 KDF 次數超出支援範圍");
@@ -68,7 +68,7 @@ final class RarCrypto {
             if (info.check != null && !MessageDigest.isEqual(check, info.check)) {
                 Arrays.fill(key, (byte) 0);
                 Arrays.fill(hash, (byte) 0);
-                throw RarCodec.bad("密碼錯誤");
+                throw new ArchivePasswordException(true);
             }
             return new Keys(key, info.iv, hash, check);
         } finally {

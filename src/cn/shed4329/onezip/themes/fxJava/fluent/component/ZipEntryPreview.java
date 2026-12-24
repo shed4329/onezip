@@ -48,6 +48,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
     private boolean manualEncoding;
     private java.nio.charset.Charset activeCharset = filenameCharset;
     private char[] sessionPassword = new char[0];
+    private int passwordEpoch;
     private String restorePath = "";
     private final Label selection = new Label();
     private final Button cancelOpen = new Button(t("action.cancel"));
@@ -402,6 +403,19 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         return activeCharset;
     }
 
+    /** Copy of the password that successfully listed the current archive, or empty. */
+    public char[] sessionPassword() {
+        return sessionPassword.clone();
+    }
+
+    /** Stores a verified password for {@code archive} when it is the open preview. */
+    public void rememberPassword(Path archive, char[] password) {
+        if (closed || archive == null || selected == null || !archive.equals(selected)) return;
+        Arrays.fill(sessionPassword, '\0');
+        sessionPassword = password == null ? new char[0] : password.clone();
+        passwordEpoch++;
+    }
+
     public void reloadCurrentFolder() {
         if (selected == null) return;
         String path = currentPath();
@@ -454,6 +468,7 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
         listedStamp = null;
         Arrays.fill(sessionPassword, '\0');
         sessionPassword = password.clone();
+        int loadEpoch = ++passwordEpoch;
         restorePath = "";
         if (current != null) current.cancel(true);
         current = null;
@@ -579,6 +594,12 @@ public final class ZipEntryPreview extends VBox implements AutoCloseable {
                     if (closed || current != task) return;
                     busy(false);
                     Throwable error = task.getException();
+                    if (passwordEpoch == loadEpoch
+                            && cn.shed4329.onezip.engine.ArchivePasswordException.find(error)
+                                    != null) {
+                        Arrays.fill(sessionPassword, '\0');
+                        sessionPassword = new char[0];
+                    }
                     String message = error.getMessage();
                     status.setText(
                             (source.toString().toLowerCase(Locale.ROOT).endsWith(".zip")

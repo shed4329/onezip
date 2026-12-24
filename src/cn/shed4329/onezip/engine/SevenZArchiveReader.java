@@ -47,6 +47,7 @@ final class SevenZArchiveReader implements ArchiveReader {
     private InputStream folderStream;
     private int nextSubstream;
     private boolean entryComplete = true;
+    private boolean headerUnlocked;
 
     SevenZArchiveReader(Path path, char[] password, BooleanSupplier cancel) throws IOException {
         this.path = path;
@@ -59,11 +60,30 @@ final class SevenZArchiveReader implements ArchiveReader {
         this.password = password == null ? new char[0] : password.clone();
         try {
             parse();
+        } catch (ArchivePasswordException e) {
+            try {
+                close();
+            } catch (IOException close) {
+                e.addSuppressed(close);
+            }
+            throw e;
         } catch (IOException | RuntimeException e) {
             try {
                 close();
             } catch (IOException close) {
                 e.addSuppressed(close);
+            }
+            if (e instanceof InterruptedIOException) throw e;
+            if (e instanceof IOException io) {
+                boolean supplied = this.password.length != 0;
+                try {
+                    if (!headerUnlocked && headerEncrypted(path, cancel))
+                        throw new ArchivePasswordException(supplied, io);
+                } catch (ArchivePasswordException passwordError) {
+                    throw passwordError;
+                } catch (IOException ignored) {
+                    // Keep the original parse error when header probing also fails.
+                }
             }
             throw e;
         }
@@ -144,6 +164,7 @@ final class SevenZArchiveReader implements ArchiveReader {
                 bytes = ReadSupport.bytes(in, n);
                 if (in.read() != -1) throw new IOException("7z encoded header 大小不符");
             }
+            headerUnlocked = true;
             header = new ReadSupport.Cursor(bytes);
             type = header.byteValue();
         }
@@ -171,6 +192,98 @@ final class SevenZArchiveReader implements ArchiveReader {
         }
         header.end();
         if (!hasFiles) throw new IOException("7z 缺少檔案目錄");
+    }
+
+    /** True when any folder coder is 7z AES, including content-only encryption. */
+    boolean contentEncrypted() {
+        for (Spec spec : specs.values()) {
+            if (spec.folder == null) continue;
+            for (Coder coder : spec.folder.coders) if (coder.id == 0x06f10701) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Detects an AES-encoded header without deriving a key. Compressed but unencrypted headers
+     * return {@code false}.
+     */
+    static boolean headerEncrypted(Path path, BooleanSupplier cancel) throws IOException {
+        try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "r")) {
+            ReadSupport.check(cancel);
+            if (file.length() < 32) throw new IOException("不是 7z 檔案");
+            ReadSupport.Cursor start =
+                    new ReadSupport.Cursor(ReadSupport.bytes(ReadSupport.region(file, 0, 32), 32));
+            if (!Arrays.equals(
+                    ReadSupport.bytes(start, 6),
+                    new byte[] {0x37, 0x7a, (byte) 0xbc, (byte) 0xaf, 0x27, 0x1c}))
+                throw new IOException("不是 7z 檔案");
+            if (start.byteValue() != 0) throw new IOException("不支援的 7z major version");
+            start.byteValue();
+            long crc = start.little(4);
+            byte[] data = start.readAllBytes();
+            if (Crc32.of(data) != crc) throw new IOException("7z start header CRC 不符");
+            ReadSupport.Cursor h = new ReadSupport.Cursor(data);
+            long off = h.little(8), size = h.little(8), headerCrc = h.little(4);
+            byte[] bytes =
+                    ReadSupport.bytes(
+                            ReadSupport.region(file, ReadSupport.add(32, off), size),
+                            ReadSupport.count(size, ReadSupport.MAX_HEADER));
+            if (Crc32.of(bytes) != headerCrc) throw new IOException("7z next header CRC 不符");
+            ReadSupport.Cursor header = new ReadSupport.Cursor(bytes);
+            if (header.byteValue() != 23) return false;
+            return encodedHeaderUsesAes(header, cancel);
+        }
+    }
+
+    private static boolean encodedHeaderUsesAes(ReadSupport.Cursor header, BooleanSupplier cancel)
+            throws IOException {
+        int id = header.byteValue();
+        if (id == 6) {
+            header.number();
+            int n = header.count();
+            header.expect(9);
+            for (int i = 0; i < n; i++) header.number();
+            id = header.byteValue();
+            if (id == 10) {
+                skipDigests(header, n);
+                id = header.byteValue();
+            }
+            if (id != 0) throw new IOException("無效的 7z PackInfo");
+            id = header.byteValue();
+        }
+        if (id != 7) throw new IOException("無效的 7z encoded header");
+        header.expect(11);
+        int folders = header.count();
+        if (header.byteValue() != 0) throw new IOException("不支援外部 7z Folder");
+        boolean aes = false;
+        for (int i = 0; i < folders; i++) {
+            ReadSupport.check(cancel);
+            int n = ReadSupport.count(header.number(), 8);
+            if (n == 0) throw new IOException("空的 7z coder graph");
+            for (int c = 0; c < n; c++) {
+                int flags = header.byteValue(), len = flags & 15;
+                if (len < 1 || len > 8 || (flags & 0xc0) != 0)
+                    throw new IOException("不支援的 7z coder flags");
+                long coder = 0;
+                for (int j = 0; j < len; j++) coder = (coder << 8) | header.byteValue();
+                if ((flags & 16) != 0 && (header.number() != 1 || header.number() != 1))
+                    throw new IOException("尚未實作多輸入／輸出的 7z coder");
+                if ((flags & 32) != 0) header.property();
+                if (coder == 0x06f10701) aes = true;
+            }
+            for (int b = 0; b < n - 1; b++) {
+                header.number();
+                header.number();
+            }
+        }
+        return aes;
+    }
+
+    private static void skipDigests(ReadSupport.Cursor h, int n) throws IOException {
+        int all = h.byteValue();
+        if (all > 1) throw new IOException("無效的 7z CRC flags");
+        boolean[] defined = all == 0 ? bits(h, n) : null;
+        for (int i = 0; i < n; i++) if (defined == null || defined[i]) h.little(4);
     }
 
     private Streams streams(ReadSupport.Cursor h) throws IOException {
@@ -433,6 +546,15 @@ final class SevenZArchiveReader implements ArchiveReader {
     }
 
     private InputStream openFolder(Folder f) throws IOException {
+        boolean encrypted = encryptedFolder(f);
+        try {
+            return openFolderDecoded(f, encrypted);
+        } catch (IOException error) {
+            throw passwordFailure(encrypted, error);
+        }
+    }
+
+    private InputStream openFolderDecoded(Folder f, boolean encrypted) throws IOException {
         InputStream
                 packed =
                         ReadSupport.verified(
@@ -455,10 +577,12 @@ final class SevenZArchiveReader implements ArchiveReader {
                 for (int j = 0; j < c.properties.length; j++)
                     start |= (long) (c.properties[j] & 255) << (8 * j);
                 decoded = new X86BcjInputStream(decoded, start);
-            } else if (c.id == 0x06f10701)
+            } else if (c.id == 0x06f10701) {
+                if (password.length == 0) throw new ArchivePasswordException(false);
                 decoded =
                         new SevenZAesInputStream(
                                 decoded, c.properties, password, f.output[i], cancel, keys);
+            }
             decoded = ReadSupport.verified(decoded, f.output[i], null, true, cancel);
         }
         final InputStream result = decoded;
@@ -485,7 +609,49 @@ final class SevenZArchiveReader implements ArchiveReader {
 
                     public void close() {}
                 };
-        return ReadSupport.verified(complete, f.size(), f.crc, true, cancel);
+        InputStream verified = ReadSupport.verified(complete, f.size(), f.crc, true, cancel);
+        return encrypted ? passwordAware(verified) : verified;
+    }
+
+    private IOException passwordFailure(boolean encrypted, IOException error) {
+        if (!encrypted
+                || error instanceof InterruptedIOException
+                || error instanceof ArchivePasswordException) return error;
+        return new ArchivePasswordException(password.length != 0, error);
+    }
+
+    private static boolean encryptedFolder(Folder folder) {
+        if (folder == null) return false;
+        for (Coder coder : folder.coders) if (coder.id == 0x06f10701) return true;
+        return false;
+    }
+
+    private static InputStream passwordAware(InputStream in) {
+        return new FilterInputStream(in) {
+            private IOException wrap(IOException error) {
+                if (error instanceof InterruptedIOException
+                        || error instanceof ArchivePasswordException) return error;
+                return new ArchivePasswordException(true, error);
+            }
+
+            @Override
+            public int read() throws IOException {
+                try {
+                    return in.read();
+                } catch (IOException error) {
+                    throw wrap(error);
+                }
+            }
+
+            @Override
+            public int read(byte[] b, int o, int n) throws IOException {
+                try {
+                    return in.read(b, o, n);
+                } catch (IOException error) {
+                    throw wrap(error);
+                }
+            }
+        };
     }
 
     private static InputStream delta(InputStream input, int distance) {
@@ -535,6 +701,7 @@ final class SevenZArchiveReader implements ArchiveReader {
         if (s.index != nextSubstream) throw new IOException("7z 必須依目錄順序解壓");
         entryComplete = false;
         InputStream slice = ReadSupport.verified(folderStream, entry.size(), s.crc, false, cancel);
+        if (encryptedFolder(active)) slice = passwordAware(slice);
         return new FilterInputStream(slice) {
             boolean ended;
 

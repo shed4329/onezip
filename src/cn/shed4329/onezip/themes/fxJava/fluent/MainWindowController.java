@@ -472,7 +472,12 @@ public final class MainWindowController implements AutoCloseable {
     private void extractAll() {
         if (model.archive() != null)
             ArchiveDialogs.showExtraction(
-                    owner(), model.archive(), darkMode, zipPreview.filenameCharset());
+                    owner(),
+                    model.archive(),
+                    darkMode,
+                    zipPreview.filenameCharset(),
+                    zipPreview.sessionPassword(),
+                    zipPreview::rememberPassword);
     }
 
     @FXML
