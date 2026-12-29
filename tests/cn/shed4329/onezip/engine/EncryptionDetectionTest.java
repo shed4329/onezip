@@ -305,6 +305,85 @@ class EncryptionDetectionTest {
     }
 
     @Test
+    void verifiedRar5PasswordKeepsDamagedEncryptedHeaderAsCorruption() throws Exception {
+        Path source = RAR.resolve("junrar-password-rar5-encrypted-junrar.rar");
+        byte[] damaged = Files.readAllBytes(source);
+        assertTrue(damaged.length > 50);
+        damaged[50] ^= 1;
+        Path archive = temp.resolve("verified-header-damaged.rar");
+        Files.write(archive, damaged);
+
+        ArchivePasswordException wrong =
+                assertThrows(
+                        ArchivePasswordException.class,
+                        () ->
+                                engine.extract(
+                                        source,
+                                        temp.resolve("rar5-header-wrong"),
+                                        "bad".toCharArray(),
+                                        null,
+                                        null));
+        assertTrue(wrong.wrongPassword());
+
+        IOException corruption =
+                assertThrows(
+                        IOException.class,
+                        () ->
+                                engine.extract(
+                                        archive,
+                                        temp.resolve("rar5-header-damaged"),
+                                        "junrar".toCharArray(),
+                                        null,
+                                        null));
+        assertNull(ArchivePasswordException.find(corruption));
+    }
+
+    @Test
+    void oversizedEncryptedSevenZDictionaryIsNotAPasswordFailure() throws Exception {
+        Path archive = temp.resolve("dict-limit.7z");
+        try (SevenZOutputFile out = new SevenZOutputFile(archive.toFile(), "pw".toCharArray())) {
+            SevenZArchiveEntry entry = new SevenZArchiveEntry();
+            entry.setName("data.txt");
+            out.putArchiveEntry(entry);
+            out.write("seven".getBytes());
+            out.closeArchiveEntry();
+        }
+        byte[] bytes = Files.readAllBytes(archive);
+        int header = 32 + (int) little(bytes, 12);
+        int headerSize = (int) little(bytes, 20);
+        int property = -1;
+        for (int i = header; i < header + headerSize - 3; i++)
+            if ((bytes[i] & 255) == 0x21
+                    && (bytes[i + 1] & 255) == 0x21
+                    && (bytes[i + 2] & 255) == 1
+                    && (bytes[i + 3] & 255) <= 40) {
+                property = i + 3;
+                break;
+            }
+        assertTrue(property > header);
+        bytes[property] = 38; // LZMA2 dictionary property for 2 GiB.
+        writeLittle(
+                bytes,
+                28,
+                Crc32.of(java.util.Arrays.copyOfRange(bytes, header, header + headerSize)));
+        writeLittle(bytes, 8, Crc32.of(java.util.Arrays.copyOfRange(bytes, 12, 32)));
+        Files.write(archive, bytes);
+        assertEquals(ArchiveEngine.EncryptionStatus.CONTENT, engine.detectEncryption(archive, null));
+        IOException limit =
+                assertThrows(
+                        IOException.class,
+                        () ->
+                                engine.extract(
+                                        archive,
+                                        temp.resolve("dict-limit"),
+                                        "pw".toCharArray(),
+                                        null,
+                                        null));
+        assertNull(ArchivePasswordException.find(limit));
+        assertTrue(limit.getMessage().contains("256 MiB"));
+    }
+
+    @Test
     void encryptedSevenZVolumesAreDetectedFromAnyPart() throws Exception {
         Path source = Files.write(temp.resolve("blob.bin"), new byte[80_000]);
         Path first =
@@ -321,5 +400,15 @@ class EncryptionDetectionTest {
                         64 * 1024);
         assertTrue(first.getFileName().toString().endsWith(".001"));
         assertEquals(ArchiveEngine.EncryptionStatus.HEADER, engine.detectEncryption(first, null));
+    }
+
+    private static long little(byte[] bytes, int offset) {
+        long value = 0;
+        for (int i = 0; i < 8; i++) value |= (long) (bytes[offset + i] & 255) << (8 * i);
+        return value;
+    }
+
+    private static void writeLittle(byte[] bytes, int offset, long value) {
+        for (int i = 0; i < 4; i++) bytes[offset + i] = (byte) (value >>> (8 * i));
     }
 }

@@ -22,6 +22,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -559,7 +560,7 @@ public final class ArchiveDialogs {
                         : ArchiveTask.extract(archive, target, password, threads, charset);
         task.expandTar(expandTar);
         char[] remembered = password.clone();
-        BasicFileAttributes started = stamp(archive);
+        List<MemberStamp> started = stamp(archive);
         task.setOnSucceeded(
                 e -> {
                     if (onPasswordSuccess != null
@@ -598,26 +599,33 @@ public final class ArchiveDialogs {
         Arrays.fill(password, '\0');
     }
 
-    private static BasicFileAttributes stamp(Path archive) {
+    private record MemberStamp(
+            String path, long size, java.nio.file.attribute.FileTime modified, Object fileKey) {}
+
+    private static List<MemberStamp> stamp(Path archive) {
         try {
-            return Files.readAttributes(archive, BasicFileAttributes.class);
+            List<Path> members =
+                    cn.shed4329.onezip.engine.ArchiveEntryExport.archiveMembers(archive, () -> false);
+            if (members.isEmpty()) return null;
+            List<MemberStamp> stamps = new ArrayList<>(members.size());
+            for (Path member : members) {
+                BasicFileAttributes attributes =
+                        Files.readAttributes(member, BasicFileAttributes.class);
+                stamps.add(
+                        new MemberStamp(
+                                member.toAbsolutePath().normalize().toString(),
+                                attributes.size(),
+                                attributes.lastModifiedTime(),
+                                attributes.fileKey()));
+            }
+            return List.copyOf(stamps);
         } catch (IOException ignored) {
             return null;
         }
     }
 
-    private static boolean sameArchive(Path archive, BasicFileAttributes started) {
-        if (started == null) return false;
-        try {
-            BasicFileAttributes now = Files.readAttributes(archive, BasicFileAttributes.class);
-            if (started.size() != now.size()
-                    || !started.lastModifiedTime().equals(now.lastModifiedTime())) return false;
-            return started.fileKey() == null
-                    || now.fileKey() == null
-                    || started.fileKey().equals(now.fileKey());
-        } catch (IOException ignored) {
-            return false;
-        }
+    private static boolean sameArchive(Path archive, List<MemberStamp> started) {
+        return started != null && started.equals(stamp(archive));
     }
 
     private static boolean cleanupFailed(Throwable error) {

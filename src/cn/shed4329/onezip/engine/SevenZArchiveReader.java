@@ -74,6 +74,7 @@ final class SevenZArchiveReader implements ArchiveReader {
                 e.addSuppressed(close);
             }
             if (e instanceof InterruptedIOException) throw e;
+            if (e instanceof LzmaInputStream.DictionaryLimitException) throw e;
             if (e instanceof IOException io) {
                 boolean supplied = this.password.length != 0;
                 try {
@@ -616,7 +617,8 @@ final class SevenZArchiveReader implements ArchiveReader {
     private IOException passwordFailure(boolean encrypted, IOException error) {
         if (!encrypted
                 || error instanceof InterruptedIOException
-                || error instanceof ArchivePasswordException) return error;
+                || error instanceof ArchivePasswordException
+                || error instanceof LzmaInputStream.DictionaryLimitException) return error;
         return new ArchivePasswordException(password.length != 0, error);
     }
 
@@ -630,7 +632,8 @@ final class SevenZArchiveReader implements ArchiveReader {
         return new FilterInputStream(in) {
             private IOException wrap(IOException error) {
                 if (error instanceof InterruptedIOException
-                        || error instanceof ArchivePasswordException) return error;
+                        || error instanceof ArchivePasswordException
+                        || error instanceof LzmaInputStream.DictionaryLimitException) return error;
                 return new ArchivePasswordException(true, error);
             }
 

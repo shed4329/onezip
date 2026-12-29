@@ -132,6 +132,7 @@ final class RarArchiveReader implements ArchiveReader {
     private InputStream active;
     private int activeIndex = -1;
     private boolean headersUnlocked;
+    private boolean passwordVerified;
 
     RarArchiveReader(Path path, char[] password, BooleanSupplier cancel) throws IOException {
         this.path = path;
@@ -168,7 +169,7 @@ final class RarArchiveReader implements ArchiveReader {
             if (e instanceof IOException io) {
                 boolean supplied = password != null && password.length != 0;
                 try {
-                    if (!headersUnlocked && headersEncrypted(path, cancel))
+                    if (!headersUnlocked && !passwordVerified && headersEncrypted(path, cancel))
                         throw new ArchivePasswordException(supplied, io);
                 } catch (ArchivePasswordException passwordError) {
                     throw passwordError;
@@ -418,6 +419,7 @@ final class RarArchiveReader implements ArchiveReader {
                         check = (cf & 1) != 0 ? RarCrypto.checkBytes(h) : null;
                 headers = new RarCrypto.Info(true, salt, null, exponent, check, false);
                 keys(headers);
+                if (check != null) passwordVerified = true;
             } else if (type == 5) {
                 if ((vint(h) & 1) != 0) {
                     // Another volume follows: its signature and main header restart the sequence.
