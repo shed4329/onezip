@@ -16,9 +16,17 @@ import javafx.stage.*;
 import jfxtras.styles.jmetro.JMetro;
 import jfxtras.styles.jmetro.Style;
 
+import cn.shed4329.onezip.engine.ArchivePasswordException;
+
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 
 /** Compression and extraction dialogs wired to the Java engine, not native services. */
 public final class ArchiveDialogs {
@@ -246,6 +254,16 @@ public final class ArchiveDialogs {
 
     public static void showExtraction(
             Window owner, Path archive, boolean dark, java.nio.charset.Charset charset) {
+        showExtraction(owner, archive, dark, charset, null, null);
+    }
+
+    public static void showExtraction(
+            Window owner,
+            Path archive,
+            boolean dark,
+            java.nio.charset.Charset charset,
+            char[] initialPassword,
+            BiConsumer<Path, char[]> onPasswordSuccess) {
         String lower = archive.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
         if (!ArchiveEngine.readableName(lower)) {
             error(owner, t("extract.formatsHint"));
@@ -289,9 +307,6 @@ public final class ArchiveDialogs {
                     File selected = chooser.showDialog(owner);
                     if (selected != null) destination.setText(selected.getAbsolutePath());
                 });
-        PasswordField password = new PasswordField();
-        password.setId("extract-password");
-        password.setPromptText(t("password.optional"));
         Spinner<Integer> threads = threads();
         threads.getValueFactory()
                 .setValue(cn.shed4329.onezip.setting.ExtractionPreferences.parallel() ? 0 : 1);
@@ -312,19 +327,21 @@ public final class ArchiveDialogs {
         fields.setHgap(12);
         fields.setVgap(12);
         fields.addRow(0, new Label(t("extract.destination")), destination, browse);
-        fields.addRow(1, new Label(t("password.label")), password);
-        fields.add(new Label(t("threads.label")), 0, 2);
+        fields.add(new Label(t("threads.label")), 0, 1);
         threads.setMaxWidth(120);
         threads.setTooltip(new Tooltip(t("threads.shortHint")));
-        fields.add(threads, 1, 2, 2, 1);
+        fields.add(threads, 1, 1, 2, 1);
         GridPane.setHgrow(destination, Priority.ALWAYS);
-        GridPane.setHgrow(password, Priority.ALWAYS);
         prompt.getDialogPane().setContent(new VBox(14, fields, smart, expandTar, validation));
         prompt.getDialogPane().setPrefWidth(620);
         ButtonType start = new ButtonType(t("extract.start"), ButtonBar.ButtonData.OK_DONE);
         prompt.getDialogPane().getButtonTypes().setAll(start, ButtonType.CANCEL);
         Button launch = (Button) prompt.getDialogPane().lookupButton(start);
         launch.setId("extract-start");
+        char[] reused =
+                initialPassword == null ? new char[0] : initialPassword.clone();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        AtomicBoolean launching = new AtomicBoolean();
         launch.addEventFilter(
                 javafx.event.ActionEvent.ACTION,
                 e -> {
@@ -335,30 +352,71 @@ public final class ArchiveDialogs {
                         Path target = Path.of(destination.getText()).toAbsolutePath().normalize();
                         if (Files.isRegularFile(target))
                             throw new IllegalArgumentException(t("validation.extractIsFile"));
-                        var task =
-                                smart.isSelected()
-                                        ? ArchiveTask.extractSmart(
-                                                archive,
-                                                target,
-                                                password.getText().toCharArray(),
-                                                threads.getValue(),
-                                                charset)
-                                        : ArchiveTask.extract(
-                                                archive,
-                                                target,
-                                                password.getText().toCharArray(),
-                                                threads.getValue(),
-                                                charset);
-                        task.expandTar(expandTar.isSelected());
-                        password.clear();
-                        prompt.close();
-                        showProgress(
-                                owner, task, t("task.extractPrefix") + archive.getFileName(), dark);
+                        launch.setDisable(true);
+                        validation.setText(t("extract.checkingEncryption"));
+                        boolean smartSelected = smart.isSelected();
+                        boolean expand = expandTar.isSelected();
+                        int threadCount = threads.getValue();
+                        char[] session = reused.clone();
+                        Thread detector =
+                                new Thread(
+                                        () -> {
+                                            try {
+                                                ArchiveEngine.EncryptionStatus status =
+                                                        new ArchiveEngine()
+                                                                .detectEncryption(
+                                                                        archive,
+                                                                        cancelled::get,
+                                                                        charset);
+                                                javafx.application.Platform.runLater(
+                                                        () -> {
+                                                            if (cancelled.get()
+                                                                    || !prompt.isShowing()) {
+                                                                Arrays.fill(session, '\0');
+                                                                return;
+                                                            }
+                                                            launching.set(true);
+                                                            prompt.close();
+                                                            beginExtraction(
+                                                                    owner,
+                                                                    archive,
+                                                                    dark,
+                                                                    charset,
+                                                                    target,
+                                                                    smartSelected,
+                                                                    expand,
+                                                                    threadCount,
+                                                                    status,
+                                                                    session,
+                                                                    onPasswordSuccess);
+                                                            Arrays.fill(session, '\0');
+                                                        });
+                                            } catch (Exception failure) {
+                                                Arrays.fill(session, '\0');
+                                                javafx.application.Platform.runLater(
+                                                        () -> {
+                                                            if (cancelled.get()
+                                                                    || !prompt.isShowing())
+                                                                return;
+                                                            launch.setDisable(false);
+                                                            validation.setText(
+                                                                    failure.getMessage());
+                                                        });
+                                            }
+                                        },
+                                        "onezip-detect-encryption");
+                        detector.setDaemon(true);
+                        detector.start();
                     } catch (Exception failure) {
+                        launch.setDisable(false);
                         validation.setText(failure.getMessage());
                     }
                 });
-        prompt.setOnHidden(e -> password.clear());
+        prompt.setOnHidden(
+                e -> {
+                    if (!launching.get()) cancelled.set(true);
+                    Arrays.fill(reused, '\0');
+                });
         WindowChrome.show(prompt);
         cn.shed4329.onezip.themes.fxJava.fluent.ThemeManager.register(
                 prompt.getDialogPane().getScene(), new JMetro(dark ? Style.DARK : Style.LIGHT));
@@ -367,6 +425,213 @@ public final class ArchiveDialogs {
                 .getScene()
                 .getStylesheets()
                 .add(ArchiveDialogs.class.getResource("archive-dialog.css").toExternalForm());
+    }
+
+    private static void beginExtraction(
+            Window owner,
+            Path archive,
+            boolean dark,
+            java.nio.charset.Charset charset,
+            Path target,
+            boolean smart,
+            boolean expandTar,
+            int threads,
+            ArchiveEngine.EncryptionStatus status,
+            char[] reused,
+            BiConsumer<Path, char[]> onPasswordSuccess) {
+        char[] password = reused == null ? new char[0] : reused.clone();
+        if (status == ArchiveEngine.EncryptionStatus.NONE) {
+            Arrays.fill(password, '\0');
+            startExtraction(
+                    owner,
+                    archive,
+                    dark,
+                    charset,
+                    target,
+                    smart,
+                    expandTar,
+                    threads,
+                    new char[0],
+                    onPasswordSuccess);
+            return;
+        }
+        if (password.length != 0) {
+            startExtraction(
+                    owner,
+                    archive,
+                    dark,
+                    charset,
+                    target,
+                    smart,
+                    expandTar,
+                    threads,
+                    password,
+                    onPasswordSuccess);
+            return;
+        }
+        Arrays.fill(password, '\0');
+        promptPassword(
+                owner,
+                archive,
+                dark,
+                charset,
+                target,
+                smart,
+                expandTar,
+                threads,
+                false,
+                onPasswordSuccess);
+    }
+
+    private static void promptPassword(
+            Window owner,
+            Path archive,
+            boolean dark,
+            java.nio.charset.Charset charset,
+            Path target,
+            boolean smart,
+            boolean expandTar,
+            int threads,
+            boolean wrong,
+            BiConsumer<Path, char[]> onPasswordSuccess) {
+        Dialog<ButtonType> dialog = new Dialog<>();
+        dialog.initOwner(owner);
+        dialog.setTitle(t("password.label"));
+        dialog.setHeaderText(t(wrong ? "password.wrongRetry" : "password.requiredPrompt"));
+        PasswordField field = new PasswordField();
+        field.setId("extract-password");
+        field.setPromptText(t("password.label"));
+        Label validation = new Label();
+        validation.setId("extract-password-validation");
+        validation.setWrapText(true);
+        validation.setStyle("-fx-text-fill: #c43b31;");
+        dialog.getDialogPane().setContent(new VBox(10, field, validation));
+        dialog.getDialogPane().getButtonTypes().setAll(ButtonType.OK, ButtonType.CANCEL);
+        Button ok = (Button) dialog.getDialogPane().lookupButton(ButtonType.OK);
+        ok.addEventFilter(
+                javafx.event.ActionEvent.ACTION,
+                e -> {
+                    if (field.getText() == null || field.getText().isEmpty()) {
+                        e.consume();
+                        validation.setText(t("password.emptyValidation"));
+                    }
+                });
+        WindowChrome.show(dialog);
+        cn.shed4329.onezip.themes.fxJava.fluent.ThemeManager.register(
+                dialog.getDialogPane().getScene(), new JMetro(dark ? Style.DARK : Style.LIGHT));
+        dialog.setOnHidden(
+                e -> {
+                    ButtonType result = dialog.getResult();
+                    char[] password = field.getText() == null ? new char[0] : field.getText().toCharArray();
+                    field.clear();
+                    if (result != ButtonType.OK || password.length == 0) {
+                        Arrays.fill(password, '\0');
+                        return;
+                    }
+                    startExtraction(
+                            owner,
+                            archive,
+                            dark,
+                            charset,
+                            target,
+                            smart,
+                            expandTar,
+                            threads,
+                            password,
+                            onPasswordSuccess);
+                });
+    }
+
+    private static void startExtraction(
+            Window owner,
+            Path archive,
+            boolean dark,
+            java.nio.charset.Charset charset,
+            Path target,
+            boolean smart,
+            boolean expandTar,
+            int threads,
+            char[] password,
+            BiConsumer<Path, char[]> onPasswordSuccess) {
+        var task =
+                smart
+                        ? ArchiveTask.extractSmart(
+                                archive, target, password, threads, charset)
+                        : ArchiveTask.extract(archive, target, password, threads, charset);
+        task.expandTar(expandTar);
+        char[] remembered = password.clone();
+        List<MemberStamp> started = stamp(archive);
+        task.setOnSucceeded(
+                e -> {
+                    if (onPasswordSuccess != null
+                            && remembered.length != 0
+                            && sameArchive(archive, started))
+                        onPasswordSuccess.accept(archive, remembered.clone());
+                    Arrays.fill(remembered, '\0');
+                });
+        task.setOnCancelled(e -> Arrays.fill(remembered, '\0'));
+        Stage progress =
+                showProgress(owner, task, t("task.extractPrefix") + archive.getFileName(), dark);
+        task.exceptionProperty()
+                .addListener(
+                        (o, a, failure) -> {
+                            if (failure == null) return;
+                            ArchivePasswordException passwordError =
+                                    ArchivePasswordException.find(failure);
+                            Arrays.fill(remembered, '\0');
+                            if (passwordError == null || cleanupFailed(failure)) return;
+                            javafx.application.Platform.runLater(
+                                    () -> {
+                                        progress.close();
+                                        promptPassword(
+                                                owner,
+                                                archive,
+                                                dark,
+                                                charset,
+                                                target,
+                                                smart,
+                                                expandTar,
+                                                threads,
+                                                passwordError.wrongPassword(),
+                                                onPasswordSuccess);
+                                    });
+                        });
+        Arrays.fill(password, '\0');
+    }
+
+    private record MemberStamp(
+            String path, long size, java.nio.file.attribute.FileTime modified, Object fileKey) {}
+
+    private static List<MemberStamp> stamp(Path archive) {
+        try {
+            List<Path> members =
+                    cn.shed4329.onezip.engine.ArchiveEntryExport.archiveMembers(archive, () -> false);
+            if (members.isEmpty()) return null;
+            List<MemberStamp> stamps = new ArrayList<>(members.size());
+            for (Path member : members) {
+                BasicFileAttributes attributes =
+                        Files.readAttributes(member, BasicFileAttributes.class);
+                stamps.add(
+                        new MemberStamp(
+                                member.toAbsolutePath().normalize().toString(),
+                                attributes.size(),
+                                attributes.lastModifiedTime(),
+                                attributes.fileKey()));
+            }
+            return List.copyOf(stamps);
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean sameArchive(Path archive, List<MemberStamp> started) {
+        return started != null && started.equals(stamp(archive));
+    }
+
+    private static boolean cleanupFailed(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause())
+            if (current.getSuppressed().length > 0) return true;
+        return false;
     }
 
     public static void showTest(Window owner, Path archive, boolean dark) {
@@ -586,8 +851,10 @@ public final class ArchiveDialogs {
                                     : t("progress.processing"));
                     timer.play();
                 });
+        var previousSuccess = task.getOnSucceeded();
         task.setOnSucceeded(
                 e -> {
+                    if (previousSuccess != null) previousSuccess.handle(e);
                     timer.stop();
                     refresh.run();
                     bar.getStyleClass().add("completed");
@@ -627,8 +894,10 @@ public final class ArchiveDialogs {
                     action.setText(t("action.closeLegacy"));
                     action.setDisable(false);
                 });
+        var previousCancel = task.getOnCancelled();
         task.setOnCancelled(
                 e -> {
+                    if (previousCancel != null) previousCancel.handle(e);
                     stop.run();
                     openFolder.setDisable(true);
                     current.textProperty().unbind();

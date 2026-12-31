@@ -363,8 +363,9 @@ final class ZipArchiveReader implements ArchiveReader {
         long start = ReadSupport.add(s.offset, 30L + nl + xl);
         if (ReadSupport.add(start, s.packed) > centralOffset) throw new IOException("ZIP 項目資料越界");
         InputStream packed = new BufferedInputStream(ReadSupport.region(file, start, s.packed));
-        if ((flags & 1) != 0) {
-            if (password.length == 0) throw new IOException("此 ZIP 需要密碼");
+        boolean encrypted = (flags & 1) != 0;
+        if (encrypted) {
+            if (password.length == 0) throw new ArchivePasswordException(false);
             packed =
                     s.aesVersion == 0
                             ? new Crypto(packed, password, s)
@@ -396,12 +397,48 @@ final class ZipArchiveReader implements ArchiveReader {
                         /* The archive owns its file; entry close cannot bypass checks. */
                     }
                 };
-        return ReadSupport.verified(
-                complete, entry.size(), s.aesVersion == 2 ? null : s.crc, true, cancel);
+        InputStream verified =
+                ReadSupport.verified(
+                        complete, entry.size(), s.aesVersion == 2 ? null : s.crc, true, cancel);
+        return encrypted && s.aesVersion == 0 ? passwordAware(verified) : verified;
     }
 
     String comment() {
         return comment;
+    }
+
+    /** True when any central-directory entry has the encryption flag, including mixed archives. */
+    boolean encrypted() {
+        for (Spec spec : specs.values()) if ((spec.flags & 1) != 0) return true;
+        return false;
+    }
+
+    private InputStream passwordAware(InputStream in) {
+        return new FilterInputStream(in) {
+            private IOException wrap(IOException error) {
+                if (error instanceof InterruptedIOException
+                        || error instanceof ArchivePasswordException) return error;
+                return new ArchivePasswordException(true, error);
+            }
+
+            @Override
+            public int read() throws IOException {
+                try {
+                    return in.read();
+                } catch (IOException error) {
+                    throw wrap(error);
+                }
+            }
+
+            @Override
+            public int read(byte[] b, int o, int n) throws IOException {
+                try {
+                    return in.read(b, o, n);
+                } catch (IOException error) {
+                    throw wrap(error);
+                }
+            }
+        };
     }
 
     @Override
@@ -439,7 +476,7 @@ final class ZipArchiveReader implements ArchiveReader {
                 }
                 if (!MessageDigest.isEqual(
                         verifier, Arrays.copyOfRange(keys, keySize * 2, keySize * 2 + 2)))
-                    throw new IOException("ZIP 密碼錯誤");
+                    throw new ArchivePasswordException(true);
                 aes = Cipher.getInstance("AES/ECB/NoPadding");
                 aes.init(
                         Cipher.ENCRYPT_MODE,
@@ -518,7 +555,7 @@ final class ZipArchiveReader implements ArchiveReader {
             int check = 0;
             for (int i = 0; i < 12; i++) check = decrypt(ReadSupport.u8(in));
             if (check != ((spec.flags & 8) != 0 ? spec.time >>> 8 : (int) (spec.crc >>> 24)))
-                throw new IOException("ZIP 密碼錯誤");
+                throw new ArchivePasswordException(true);
         }
 
         private void update(int b) {

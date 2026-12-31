@@ -7,6 +7,15 @@ import java.util.Objects;
 /** Independent LZMA1/LZMA2 decoder: adaptive range coding and a circular LZ dictionary. */
 public final class LzmaInputStream extends InputStream {
     public static final int MAX_DICTIONARY = 256 * 1024 * 1024;
+
+    /** Dictionary size is a fixed decoder limit, independent of archive passwords. */
+    public static final class DictionaryLimitException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        DictionaryLimitException() {
+            super("LZMA 字典超過 256 MiB 上限");
+        }
+    }
     private final InputStream in;
     private final Dictionary dictionary;
     private final boolean lzma2;
@@ -157,7 +166,7 @@ public final class LzmaInputStream extends InputStream {
         long position;
 
         Dictionary(long size) throws IOException {
-            if (size > MAX_DICTIONARY) throw new IOException("LZMA 字典超過 256 MiB 上限");
+            if (size > MAX_DICTIONARY) throw new DictionaryLimitException();
             bytes = new byte[(int) Math.max(4096, size)];
         }
 
