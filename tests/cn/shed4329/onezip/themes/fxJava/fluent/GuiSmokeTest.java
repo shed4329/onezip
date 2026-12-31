@@ -48,6 +48,9 @@ class GuiSmokeTest {
             Stage main=fx(()->{
                 MainApplication app=new MainApplication();Stage stage=new Stage();app.start(stage);
                 appRef[0]=app;
+                boolean mac=System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("mac");
+                if(mac){assertEquals(StageStyle.DECORATED,stage.getStyle());assertNull(stage.getScene().lookup("#window-controls"));assertNull(stage.getScene().lookup("#window-close"));}
+                else{assertEquals(StageStyle.UNDECORATED,stage.getStyle());assertNotNull(stage.getScene().lookup("#window-close"));}
                 assertEquals(MainWindowModel.Page.HOME,app.controller().model().pageProperty().get());
                 assertTrue(stage.getScene().lookup("#home-page").isVisible());assertNull(stage.getScene().lookup("#sidebar"));
                 assertEquals(4,stage.getScene().getRoot().lookupAll(".home-tile").size());

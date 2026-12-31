@@ -13,6 +13,8 @@
 .onezip-chrome.dialog-pane > .header-panel { -fx-padding: 0; }
 .onezip-chrome .dialog-heading { -fx-padding: 14 64 14 18; -fx-text-fill: -caption-text; -fx-font-size: 15; -fx-font-weight: normal; }
 .onezip-chrome.dialog-pane > .content { -fx-padding: 14 60 14 18; }
+/* Reserve the custom caption only when Fluent window controls are installed. */
+.onezip-chrome .settings-caption { -fx-padding: 0 138 0 0; }
 /* Paint the whole header once, including the area reserved for caption controls. */
 .onezip-chrome.onezip-window:archive-mode .archive-commandbar { -fx-padding: 8; -fx-background-color: transparent; -fx-border-width: 0; }
 .onezip-chrome.onezip-window:archive-mode .archive-command-scroll { -fx-padding: 0 138 0 0; -fx-background-color: -onezip-command; -fx-background-insets: 0; -fx-background-radius: 0; -fx-border-color: transparent transparent -onezip-border transparent; -fx-border-width: 0 0 1 0; }
