@@ -18,6 +18,14 @@ public final class WindowChrome {
 
     private WindowChrome() {}
 
+    /**
+     * Windows and Linux keep the Fluent caption buttons. macOS uses the native title bar and
+     * traffic-light controls.
+     */
+    static boolean customChrome() {
+        return !System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
+    }
+
     private static Pane icon(String name) {
         try (var in = WindowChrome.class.getResourceAsStream("icons/fluent/" + name + ".svg")) {
             String svg =
@@ -186,6 +194,7 @@ public final class WindowChrome {
                 || stage.getProperties().containsKey(KEY)
                 || stage.getScene().getRoot() instanceof DialogPane) return;
         stage.getProperties().put(KEY, true);
+        if (!customChrome()) return;
         stage.initStyle(StageStyle.UNDECORATED);
         Scene scene = stage.getScene();
         Parent content = scene.getRoot();
@@ -293,20 +302,22 @@ public final class WindowChrome {
         DialogPane pane = dialog.getDialogPane();
         if (pane.getProperties().containsKey(KEY)) return;
         pane.getProperties().put(KEY, true);
-        dialog.initStyle(StageStyle.UNDECORATED);
-        Stage stage = (Stage) pane.getScene().getWindow();
-        String text = pane.getHeaderText();
-        Node old = pane.getHeader();
-        pane.setHeaderText(null);
-        if (old != null) pane.setHeader(old);
-        else if (text != null && !text.isBlank()) {
-            Label heading = new Label(text);
-            heading.setWrapText(true);
-            heading.getStyleClass().add("dialog-heading");
-            pane.setHeader(heading);
+        if (customChrome()) {
+            dialog.initStyle(StageStyle.UNDECORATED);
+            Stage stage = (Stage) pane.getScene().getWindow();
+            String text = pane.getHeaderText();
+            Node old = pane.getHeader();
+            pane.setHeaderText(null);
+            if (old != null) pane.setHeader(old);
+            else if (text != null && !text.isBlank()) {
+                Label heading = new Label(text);
+                heading.setWrapText(true);
+                heading.getStyleClass().add("dialog-heading");
+                pane.setHeader(heading);
+            }
+            styles(pane);
+            mount(pane, titlebar(stage, dialog::close, false));
         }
-        styles(pane);
-        mount(pane, titlebar(stage, dialog::close, false));
         ThemeManager.register(
                 pane.getScene(),
                 new jfxtras.styles.jmetro.JMetro(
